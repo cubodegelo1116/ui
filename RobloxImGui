@@ -1,14 +1,17 @@
 
 --[[
     Roblox ImGui
-    Version: 0.0.2
+    Version: 0.0.3
     Style: Dear ImGui DX11 Classic
+    Author: PDDev
 ]]
 
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
 
-local UI = {Version = "0.0.2"}
+local UI = {
+    Version = "0.0.3"
+}
 
 local Theme = {
     Window = Color3.fromRGB(17, 18, 18),
@@ -94,6 +97,8 @@ local function Drag(handle, target)
     end)
 end
 
+-- SECTION COMPONENTS
+
 local function CreateSectionAPI(body)
 
     local Section = {}
@@ -118,7 +123,8 @@ local function CreateSectionAPI(body)
             BorderColor3 = Theme.Border,
             BorderSizePixel = 1,
             Text = "",
-            AutoButtonColor = false
+            AutoButtonColor = false,
+            ZIndex = 1
         }, body)
 
         local title = Label(button, text, 12)
@@ -328,6 +334,8 @@ local function CreateSectionAPI(body)
         return api
     end
 
+    -- DROPDOWN
+
     function Section:NewDropdown(text, options, callback)
         options = options or {}
 
@@ -336,11 +344,12 @@ local function CreateSectionAPI(body)
         local row = Create("Frame", {
             Size = UDim2.new(1, 0, 0, 22),
             BackgroundTransparency = 1,
-            ZIndex = 4
+            ZIndex = 50
         }, body)
 
         local caption = Label(row, text, 11)
         caption.Size = UDim2.new(0.42, -4, 1, 0)
+        caption.ZIndex = 50
 
         local combo = Create("TextButton", {
             Position = UDim2.new(0.42, 0, 0, 1),
@@ -354,7 +363,7 @@ local function CreateSectionAPI(body)
             Font = Enum.Font.Code,
             TextXAlignment = Enum.TextXAlignment.Left,
             AutoButtonColor = false,
-            ZIndex = 5
+            ZIndex = 51
         }, row)
 
         local popup = Create("Frame", {
@@ -365,7 +374,7 @@ local function CreateSectionAPI(body)
             BorderSizePixel = 1,
             Visible = false,
             ClipsDescendants = true,
-            ZIndex = 20
+            ZIndex = 52
         }, combo)
 
         List(popup, 0)
@@ -387,7 +396,7 @@ local function CreateSectionAPI(body)
                     TextSize = 11,
                     Font = Enum.Font.Code,
                     TextXAlignment = Enum.TextXAlignment.Left,
-                    ZIndex = 21
+                    ZIndex = 53
                 }, popup)
 
                 choice.MouseEnter:Connect(function()
@@ -401,6 +410,7 @@ local function CreateSectionAPI(body)
                 choice.MouseButton1Click:Connect(function()
                     selected = option
                     combo.Text = " " .. tostring(option)
+
                     popup.Visible = false
                     popup.Size = UDim2.new(1, 0, 0, 0)
 
@@ -421,6 +431,8 @@ local function CreateSectionAPI(body)
                     1, 0, 0,
                     math.min(#options * 20, 120)
                 )
+            else
+                popup.Size = UDim2.new(1, 0, 0, 0)
             end
         end)
 
@@ -456,7 +468,10 @@ local function CreateSectionAPI(body)
     return Section
 end
 
+-- WINDOW
+
 function UI.CreateWindow(title, subtitle, version)
+
     local player = Players.LocalPlayer
     assert(player, "CreateWindow must be called from a LocalScript")
 
@@ -470,19 +485,21 @@ function UI.CreateWindow(title, subtitle, version)
     local gui = Create("ScreenGui", {
         Name = "RobloxImGui",
         ResetOnSpawn = false,
-        ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+        ZIndexBehavior = Enum.ZIndexBehavior.Global,
         DisplayOrder = 100
     }, playerGui)
 
     local main = Create("Frame", {
         Name = "Window",
-        Size = UDim2.fromOffset(550, 470),
-        Position = UDim2.new(0.5, -275, 0.5, -235),
+        Size = UDim2.fromOffset(430, 350),
+        Position = UDim2.new(0.5, -215, 0.5, -175),
         BackgroundColor3 = Theme.Window,
         BorderColor3 = Theme.Border,
         BorderSizePixel = 1,
         ClipsDescendants = false
     }, gui)
+
+    -- TITLE BAR
 
     local top = Create("Frame", {
         Name = "TitleBar",
@@ -491,7 +508,12 @@ function UI.CreateWindow(title, subtitle, version)
         BorderSizePixel = 0
     }, main)
 
-    local titleLabel = Label(top, "▼  " .. tostring(title or "Dear ImGui Demo"), 12)
+    local titleLabel = Label(
+        top,
+        "▼  " .. tostring(title or "Dear ImGui Demo"),
+        12
+    )
+
     titleLabel.Position = UDim2.fromOffset(5, 0)
     titleLabel.Size = UDim2.new(1, -28, 1, 0)
 
@@ -511,6 +533,68 @@ function UI.CreateWindow(title, subtitle, version)
 
     Drag(top, main)
 
+    -- RESIZE GRIP
+
+    local resize = Create("TextButton", {
+        Name = "ResizeGrip",
+        Size = UDim2.fromOffset(18, 18),
+        Position = UDim2.new(1, -18, 1, -18),
+        BackgroundTransparency = 1,
+        Text = "◢",
+        TextColor3 = Theme.Muted,
+        TextSize = 15,
+        Font = Enum.Font.Code,
+        AutoButtonColor = false,
+        ZIndex = 100
+    }, main)
+
+    local resizing = false
+    local resizeStart
+    local sizeStart
+
+    resize.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+
+            resizing = true
+            resizeStart = input.Position
+            sizeStart = main.AbsoluteSize
+        end
+    end)
+
+    UIS.InputChanged:Connect(function(input)
+        if resizing and (
+            input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch
+        ) then
+
+            local delta = input.Position - resizeStart
+
+            local width = math.clamp(
+                sizeStart.X + delta.X,
+                300,
+                900
+            )
+
+            local height = math.clamp(
+                sizeStart.Y + delta.Y,
+                220,
+                700
+            )
+
+            main.Size = UDim2.fromOffset(width, height)
+        end
+    end)
+
+    UIS.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            resizing = false
+        end
+    end)
+
+    -- MENU BAR
+
     local menu = Create("Frame", {
         Name = "MenuBar",
         Position = UDim2.fromOffset(0, 21),
@@ -518,6 +602,8 @@ function UI.CreateWindow(title, subtitle, version)
         BackgroundColor3 = Color3.fromRGB(27, 29, 31),
         BorderSizePixel = 0
     }, main)
+
+    -- PAGE CONTAINER
 
     local pages = Create("Frame", {
         Name = "Pages",
@@ -537,10 +623,16 @@ function UI.CreateWindow(title, subtitle, version)
 
     local nextX = 5
 
+    -- TAB CREATION
+
     function Window:NewTab(name)
+
         local button = Create("TextButton", {
             Position = UDim2.fromOffset(nextX, 2),
-            Size = UDim2.fromOffset(math.max(48, #tostring(name) * 7 + 16), 18),
+            Size = UDim2.fromOffset(
+                math.max(48, #tostring(name) * 7 + 16),
+                18
+            ),
             BackgroundColor3 = Theme.Tab,
             BorderSizePixel = 0,
             Text = tostring(name),
@@ -578,7 +670,10 @@ function UI.CreateWindow(title, subtitle, version)
             Page = page
         }
 
+        -- SECTION CREATION
+
         function Tab:NewSection(sectionName)
+
             local holder = Create("Frame", {
                 Name = tostring(sectionName),
                 Size = UDim2.new(1, 0, 0, 19),
@@ -610,7 +705,8 @@ function UI.CreateWindow(title, subtitle, version)
                 Size = UDim2.new(1, 0, 0, 0),
                 AutomaticSize = Enum.AutomaticSize.Y,
                 BackgroundTransparency = 1,
-                Visible = false
+                Visible = false,
+                ZIndex = 50
             }, holder)
 
             Create("UIPadding", {
