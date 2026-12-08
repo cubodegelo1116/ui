@@ -1,16 +1,17 @@
 
 --[[
     Roblox ImGui
-    Version: 0.0.3
-    Style: Dear ImGui DX11 Classic
+    Version: 0.0.4
+    Style: Dear ImGui Classic
     Author: PDDev
 ]]
 
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
+local TextService = game:GetService("TextService")
 
 local UI = {
-    Version = "0.0.3"
+    Version = "0.0.4"
 }
 
 local Theme = {
@@ -28,6 +29,10 @@ local Theme = {
     Accent = Color3.fromRGB(67, 135, 211),
     Track = Color3.fromRGB(34, 39, 45)
 }
+
+--==================================================
+-- UTILITIES
+--==================================================
 
 local function Create(class, properties, parent)
     local obj = Instance.new(class)
@@ -63,28 +68,32 @@ local function Drag(handle, target)
     local dragging = false
     local startPosition
     local targetPosition
+    local activeInput
 
     handle.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1
         or input.UserInputType == Enum.UserInputType.Touch then
 
             dragging = true
+            activeInput = input
             startPosition = input.Position
             targetPosition = target.Position
-
-            input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then
-                    dragging = false
-                end
-            end)
         end
     end)
 
     UIS.InputChanged:Connect(function(input)
-        if dragging and (
-            input.UserInputType == Enum.UserInputType.MouseMovement
-            or input.UserInputType == Enum.UserInputType.Touch
-        ) then
+        if not dragging then
+            return
+        end
+
+        if input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch then
+
+            if activeInput.UserInputType == Enum.UserInputType.Touch
+            and input ~= activeInput then
+                return
+            end
+
             local delta = input.Position - startPosition
 
             target.Position = UDim2.new(
@@ -95,13 +104,25 @@ local function Drag(handle, target)
             )
         end
     end)
+
+    UIS.InputEnded:Connect(function(input)
+        if input == activeInput
+        or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = false
+            activeInput = nil
+        end
+    end)
 end
 
+--==================================================
 -- SECTION COMPONENTS
+--==================================================
 
 local function CreateSectionAPI(body)
 
     local Section = {}
+
+    -- LABEL
 
     function Section:NewLabel(text)
         local label = Label(body, text, 12)
@@ -109,7 +130,10 @@ local function CreateSectionAPI(body)
         return label
     end
 
+    -- BUTTON
+
     function Section:NewButton(text, description, callback)
+
         if type(description) == "function" then
             callback = description
             description = nil
@@ -129,10 +153,20 @@ local function CreateSectionAPI(body)
 
         local title = Label(button, text, 12)
         title.Position = UDim2.fromOffset(6, 0)
-        title.Size = UDim2.new(1, -12, 0, description and 19 or height)
+        title.Size = UDim2.new(
+            1, -12,
+            0,
+            description and 19 or height
+        )
 
         if description then
-            local desc = Label(button, description, 10, Theme.Muted)
+            local desc = Label(
+                button,
+                description,
+                10,
+                Theme.Muted
+            )
+
             desc.Position = UDim2.fromOffset(6, 17)
             desc.Size = UDim2.new(1, -12, 0, 14)
         end
@@ -158,7 +192,10 @@ local function CreateSectionAPI(body)
         return button
     end
 
+    -- PARAGRAPH
+
     function Section:NewParagraph(title, text)
+
         local frame = Create("Frame", {
             Size = UDim2.new(1, 0, 0, 44),
             BackgroundColor3 = Color3.fromRGB(27, 29, 31),
@@ -179,7 +216,10 @@ local function CreateSectionAPI(body)
         return frame
     end
 
+    -- TOGGLE
+
     function Section:NewToggle(text, default, callback)
+
         local value = default == true
 
         local row = Create("TextButton", {
@@ -234,7 +274,10 @@ local function CreateSectionAPI(body)
         return api
     end
 
+    -- SLIDER
+
     function Section:NewSlider(text, min, max, default, callback)
+
         min = tonumber(min) or 0
         max = tonumber(max) or 100
 
@@ -242,7 +285,11 @@ local function CreateSectionAPI(body)
             min, max = max, min
         end
 
-        local value = math.clamp(tonumber(default) or min, min, max)
+        local value = math.clamp(
+            tonumber(default) or min,
+            min,
+            max
+        )
 
         local row = Create("Frame", {
             Size = UDim2.new(1, 0, 0, 35),
@@ -272,7 +319,12 @@ local function CreateSectionAPI(body)
         }, bar)
 
         local function Set(v, fire)
-            value = math.clamp(tonumber(v) or min, min, max)
+
+            value = math.clamp(
+                tonumber(v) or min,
+                min,
+                max
+            )
 
             local ratio = max == min and 0 or
                 (value - min) / (max - min)
@@ -286,38 +338,54 @@ local function CreateSectionAPI(body)
         end
 
         local dragging = false
+        local activeInput
 
         local function Update(x)
             local ratio = math.clamp(
                 (x - bar.AbsolutePosition.X) /
                 math.max(1, bar.AbsoluteSize.X),
-                0, 1
+                0,
+                1
             )
 
-            Set(math.floor(min + (max - min) * ratio + 0.5), true)
+            Set(
+                math.floor(min + (max - min) * ratio + 0.5),
+                true
+            )
         end
 
         bar.InputBegan:Connect(function(input)
             if input.UserInputType == Enum.UserInputType.MouseButton1
             or input.UserInputType == Enum.UserInputType.Touch then
+
                 dragging = true
+                activeInput = input
                 Update(input.Position.X)
             end
         end)
 
         UIS.InputChanged:Connect(function(input)
-            if dragging and (
-                input.UserInputType == Enum.UserInputType.MouseMovement
-                or input.UserInputType == Enum.UserInputType.Touch
-            ) then
+            if not dragging then
+                return
+            end
+
+            if input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch then
+
+                if activeInput.UserInputType == Enum.UserInputType.Touch
+                and input ~= activeInput then
+                    return
+                end
+
                 Update(input.Position.X)
             end
         end)
 
         UIS.InputEnded:Connect(function(input)
-            if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
+            if input == activeInput
+            or input.UserInputType == Enum.UserInputType.MouseButton1 then
                 dragging = false
+                activeInput = nil
             end
         end)
 
@@ -337,6 +405,7 @@ local function CreateSectionAPI(body)
     -- DROPDOWN
 
     function Section:NewDropdown(text, options, callback)
+
         options = options or {}
 
         local selected
@@ -380,6 +449,7 @@ local function CreateSectionAPI(body)
         List(popup, 0)
 
         local function Rebuild()
+
             for _, child in ipairs(popup:GetChildren()) do
                 if child:IsA("TextButton") then
                     child:Destroy()
@@ -387,6 +457,7 @@ local function CreateSectionAPI(body)
             end
 
             for _, option in ipairs(options) do
+
                 local choice = Create("TextButton", {
                     Size = UDim2.new(1, 0, 0, 20),
                     BackgroundColor3 = Color3.fromRGB(27, 29, 31),
@@ -404,10 +475,12 @@ local function CreateSectionAPI(body)
                 end)
 
                 choice.MouseLeave:Connect(function()
-                    choice.BackgroundColor3 = Color3.fromRGB(27, 29, 31)
+                    choice.BackgroundColor3 =
+                        Color3.fromRGB(27, 29, 31)
                 end)
 
                 choice.MouseButton1Click:Connect(function()
+
                     selected = option
                     combo.Text = " " .. tostring(option)
 
@@ -424,6 +497,7 @@ local function CreateSectionAPI(body)
         Rebuild()
 
         combo.MouseButton1Click:Connect(function()
+
             popup.Visible = not popup.Visible
 
             if popup.Visible then
@@ -468,16 +542,23 @@ local function CreateSectionAPI(body)
     return Section
 end
 
+--==================================================
 -- WINDOW
+--==================================================
 
 function UI.CreateWindow(title, subtitle, version)
 
     local player = Players.LocalPlayer
-    assert(player, "CreateWindow must be called from a LocalScript")
+
+    assert(
+        player,
+        "CreateWindow must be called from a LocalScript"
+    )
 
     local playerGui = player:WaitForChild("PlayerGui")
 
     local old = playerGui:FindFirstChild("RobloxImGui")
+
     if old then
         old:Destroy()
     end
@@ -488,6 +569,8 @@ function UI.CreateWindow(title, subtitle, version)
         ZIndexBehavior = Enum.ZIndexBehavior.Global,
         DisplayOrder = 100
     }, playerGui)
+
+    -- MAIN WINDOW
 
     local main = Create("Frame", {
         Name = "Window",
@@ -508,14 +591,26 @@ function UI.CreateWindow(title, subtitle, version)
         BorderSizePixel = 0
     }, main)
 
+    local minimizeButton = Create("TextButton", {
+        Name = "MinimizeButton",
+        Position = UDim2.fromOffset(2, 0),
+        Size = UDim2.fromOffset(18, 21),
+        BackgroundTransparency = 1,
+        Text = "▼",
+        TextColor3 = Theme.Text,
+        TextSize = 11,
+        Font = Enum.Font.Code,
+        AutoButtonColor = false
+    }, top)
+
     local titleLabel = Label(
         top,
-        "▼  " .. tostring(title or "Dear ImGui Demo"),
+        tostring(title or "Dear ImGui Demo"),
         12
     )
 
-    titleLabel.Position = UDim2.fromOffset(5, 0)
-    titleLabel.Size = UDim2.new(1, -28, 1, 0)
+    titleLabel.Position = UDim2.fromOffset(22, 0)
+    titleLabel.Size = UDim2.new(1, -48, 1, 0)
 
     local close = Create("TextButton", {
         Position = UDim2.new(1, -22, 0, 0),
@@ -532,66 +627,6 @@ function UI.CreateWindow(title, subtitle, version)
     end)
 
     Drag(top, main)
-
-    -- RESIZE GRIP
-
-    local resize = Create("TextButton", {
-        Name = "ResizeGrip",
-        Size = UDim2.fromOffset(18, 18),
-        Position = UDim2.new(1, -18, 1, -18),
-        BackgroundTransparency = 1,
-        Text = "◢",
-        TextColor3 = Theme.Muted,
-        TextSize = 15,
-        Font = Enum.Font.Code,
-        AutoButtonColor = false,
-        ZIndex = 100
-    }, main)
-
-    local resizing = false
-    local resizeStart
-    local sizeStart
-
-    resize.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.UserInputType == Enum.UserInputType.Touch then
-
-            resizing = true
-            resizeStart = input.Position
-            sizeStart = main.AbsoluteSize
-        end
-    end)
-
-    UIS.InputChanged:Connect(function(input)
-        if resizing and (
-            input.UserInputType == Enum.UserInputType.MouseMovement
-            or input.UserInputType == Enum.UserInputType.Touch
-        ) then
-
-            local delta = input.Position - resizeStart
-
-            local width = math.clamp(
-                sizeStart.X + delta.X,
-                300,
-                900
-            )
-
-            local height = math.clamp(
-                sizeStart.Y + delta.Y,
-                220,
-                700
-            )
-
-            main.Size = UDim2.fromOffset(width, height)
-        end
-    end)
-
-    UIS.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.UserInputType == Enum.UserInputType.Touch then
-            resizing = false
-        end
-    end)
 
     -- MENU BAR
 
@@ -614,6 +649,122 @@ function UI.CreateWindow(title, subtitle, version)
         ClipsDescendants = true
     }, main)
 
+    -- RESIZE GRIP
+
+    local resize = Create("TextButton", {
+        Name = "ResizeGrip",
+        Size = UDim2.fromOffset(18, 18),
+        Position = UDim2.new(1, -18, 1, -18),
+        BackgroundTransparency = 1,
+        Text = "◢",
+        TextColor3 = Theme.Muted,
+        TextSize = 15,
+        Font = Enum.Font.Code,
+        AutoButtonColor = false,
+        ZIndex = 100
+    }, main)
+
+    -- MINIMIZE / RESTORE
+
+    local minimized = false
+    local previousSize = main.Size
+
+    minimizeButton.MouseButton1Click:Connect(function()
+
+        minimized = not minimized
+
+        if minimized then
+
+            previousSize = main.Size
+
+            menu.Visible = false
+            pages.Visible = false
+            resize.Visible = false
+
+            main.Size = UDim2.new(
+                previousSize.X.Scale,
+                previousSize.X.Offset,
+                0,
+                21
+            )
+
+            minimizeButton.Rotation = 180
+
+        else
+
+            main.Size = previousSize
+
+            menu.Visible = true
+            pages.Visible = true
+            resize.Visible = true
+
+            minimizeButton.Rotation = 0
+        end
+    end)
+
+    -- RESIZE INPUT
+
+    local resizing = false
+    local resizeStart
+    local sizeStart
+    local resizeInput
+
+    resize.InputBegan:Connect(function(input)
+
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+
+            resizing = true
+            resizeInput = input
+            resizeStart = input.Position
+            sizeStart = main.AbsoluteSize
+        end
+    end)
+
+    UIS.InputChanged:Connect(function(input)
+
+        if not resizing then
+            return
+        end
+
+        if input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch then
+
+            if resizeInput.UserInputType == Enum.UserInputType.Touch
+            and input ~= resizeInput then
+                return
+            end
+
+            local delta = input.Position - resizeStart
+
+            local width = math.clamp(
+                sizeStart.X + delta.X,
+                300,
+                900
+            )
+
+            local height = math.clamp(
+                sizeStart.Y + delta.Y,
+                220,
+                700
+            )
+
+            main.Size = UDim2.fromOffset(width, height)
+        end
+    end)
+
+    UIS.InputEnded:Connect(function(input)
+
+        if input == resizeInput
+        or input.UserInputType == Enum.UserInputType.MouseButton1 then
+
+            resizing = false
+            resizeInput = nil
+        end
+    end)
+
+    -- WINDOW API
+
     local Window = {
         ScreenGui = gui,
         Frame = main,
@@ -623,29 +774,41 @@ function UI.CreateWindow(title, subtitle, version)
 
     local nextX = 5
 
+    --==================================================
     -- TAB CREATION
+    --==================================================
 
     function Window:NewTab(name)
 
+        local tabName = tostring(name)
+
+        -- Calculate actual text width
+        local textWidth = TextService:GetTextSize(
+            tabName,
+            11,
+            Enum.Font.Code,
+            Vector2.new(10000, 18)
+        ).X
+
+        local tabWidth = math.ceil(textWidth + 16)
+
         local button = Create("TextButton", {
             Position = UDim2.fromOffset(nextX, 2),
-            Size = UDim2.fromOffset(
-                math.max(48, #tostring(name) * 7 + 16),
-                18
-            ),
+            Size = UDim2.fromOffset(tabWidth, 18),
             BackgroundColor3 = Theme.Tab,
             BorderSizePixel = 0,
-            Text = tostring(name),
+            Text = tabName,
             TextColor3 = Theme.Text,
             TextSize = 11,
             Font = Enum.Font.Code,
-            AutoButtonColor = false
+            AutoButtonColor = false,
+            TextTruncate = Enum.TextTruncate.None
         }, menu)
 
-        nextX = nextX + button.Size.X.Offset + 2
+        nextX = nextX + tabWidth + 2
 
         local page = Create("ScrollingFrame", {
-            Name = tostring(name) .. "Page",
+            Name = tabName .. "Page",
             Size = UDim2.fromScale(1, 1),
             BackgroundTransparency = 1,
             BorderSizePixel = 0,
@@ -665,12 +828,14 @@ function UI.CreateWindow(title, subtitle, version)
         List(page, 2)
 
         local Tab = {
-            Name = name,
+            Name = tabName,
             Button = button,
             Page = page
         }
 
+        --==================================================
         -- SECTION CREATION
+        --==================================================
 
         function Tab:NewSection(sectionName)
 
@@ -721,6 +886,7 @@ function UI.CreateWindow(title, subtitle, version)
             local expanded = false
 
             local function SetExpanded(state)
+
                 expanded = state == true
                 body.Visible = expanded
 
@@ -729,10 +895,16 @@ function UI.CreateWindow(title, subtitle, version)
                     tostring(sectionName)
 
                 task.defer(function()
+
                     if holder.Parent then
+
                         holder.Size = UDim2.new(
-                            1, 0, 0,
-                            expanded and (21 + body.AbsoluteSize.Y) or 19
+                            1,
+                            0,
+                            0,
+                            expanded and (
+                                21 + body.AbsoluteSize.Y
+                            ) or 19
                         )
                     end
                 end)
@@ -755,13 +927,19 @@ function UI.CreateWindow(title, subtitle, version)
             return api
         end
 
+        --==================================================
+        -- TAB ACTIVATION
+        --==================================================
+
         local function Activate()
+
             if Window._active then
                 Window._active.Page.Visible = false
                 Window._active.Button.BackgroundColor3 = Theme.Tab
             end
 
             Window._active = Tab
+
             page.Visible = true
             button.BackgroundColor3 = Theme.TabActive
         end
@@ -779,11 +957,16 @@ function UI.CreateWindow(title, subtitle, version)
         return Tab
     end
 
+    --==================================================
+    -- WINDOW METHODS
+    --==================================================
+
     function Window:Destroy()
         gui:Destroy()
     end
 
     function Window:Toggle(value)
+
         if value == nil then
             main.Visible = not main.Visible
         else
@@ -792,22 +975,37 @@ function UI.CreateWindow(title, subtitle, version)
     end
 
     function Window:SetTitle(value)
-        titleLabel.Text = "▼  " .. tostring(value or "")
+        titleLabel.Text = tostring(value or "")
+    end
+
+    function Window:SetMinimized(value)
+
+        value = value == true
+
+        if minimized ~= value then
+            minimizeButton:Activate()
+        end
     end
 
     return Window
 end
+
+--==================================================
+-- ALIASES / THEME
+--==================================================
 
 function UI.CreateMain(title, subtitle, version)
     return UI.CreateWindow(title, subtitle, version)
 end
 
 function UI.SetTheme(colors)
+
     if type(colors) ~= "table" then
         return false
     end
 
     for key, value in pairs(colors) do
+
         if Theme[key] and typeof(value) == "Color3" then
             Theme[key] = value
         end
