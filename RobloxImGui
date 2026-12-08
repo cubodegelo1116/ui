@@ -20,7 +20,7 @@ local TextService = game:GetService("TextService")
 local TweenService = game:GetService("TweenService")
 
 local UI = {
-    Version = "0.0.5"
+    Version = "0.0.7"
 }
 
 --==================================================
@@ -51,6 +51,15 @@ local Theme = {
 
 local function Create(class, properties, parent)
     local obj = Instance.new(class)
+
+    -- Disable Roblox auto-localization on every text-bearing instance.
+    -- Without this, Roblox may auto-translate numbers ("3" -> "3 segundos")
+    -- if the game has translation enabled.
+    if obj:IsA("TextLabel")
+    or obj:IsA("TextButton")
+    or obj:IsA("TextBox") then
+        obj.AutoLocalize = false
+    end
 
     for key, value in pairs(properties or {}) do
         obj[key] = value
@@ -303,7 +312,7 @@ local function BuildComponents(parent, window)
             BorderSizePixel = 1
         }, row)
 
-        local mark = MakeLabel(box, value and "V" or "", 11)
+        local mark = MakeLabel(box, value and "✓" or "", 11)
         mark.Size = UDim2.fromScale(1, 1)
         mark.TextXAlignment = Enum.TextXAlignment.Center
 
@@ -317,7 +326,7 @@ local function BuildComponents(parent, window)
             box.BackgroundColor3 =
                 value and Theme.Accent or Theme.Control
 
-            mark.Text = value and "V" or ""
+            mark.Text = value and "✓" or ""
 
             if fire then
                 SafeCallback(callback, value)
@@ -1200,7 +1209,7 @@ function UI.CreateWindow(title, subtitle, version)
 
     function Window:NewTab(name, icon)
 
-        -- Icon parameter is ignored.
+        -- The `icon` parameter is intentionally ignored.
 
         local tabName = tostring(name or "Tab")
 
@@ -1269,7 +1278,6 @@ function UI.CreateWindow(title, subtitle, version)
 
         MakeHover(button, Theme.Tab, Theme.ControlHover)
 
-        -- Don't let hover override the selected color.
         button.MouseLeave:Connect(function()
             if Window._active == Tab then
                 button.BackgroundColor3 = Theme.TabActive
@@ -1339,7 +1347,6 @@ function UI.CreateWindow(title, subtitle, version)
                 Content = body
             }
 
-            -- Forward component functions.
             for _, method in ipairs({
                 "NewLabel",
                 "NewButton",
@@ -1369,7 +1376,6 @@ function UI.CreateWindow(title, subtitle, version)
         end
 
         -- DIRECT TAB COMPONENTS
-        -- Useful for scripts that don't need sections.
 
         local directComponents = BuildComponents(page, Window)
 
