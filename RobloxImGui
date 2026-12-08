@@ -1,0 +1,415 @@
+-- Roblox ImGui v0.0.1
+-- Dear ImGui-inspired UI library for Roblox experiences.
+-- Run from a LocalScript; store this file in a ModuleScript.
+
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+
+local UI = { Version = "0.0.1" }
+
+local Theme = {
+    Window = Color3.fromRGB(31, 32, 35),
+    TitleBar = Color3.fromRGB(24, 25, 28),
+    Panel = Color3.fromRGB(38, 39, 43),
+    PanelAlt = Color3.fromRGB(45, 46, 51),
+    Border = Color3.fromRGB(17, 18, 20),
+    Text = Color3.fromRGB(235, 235, 235),
+    Muted = Color3.fromRGB(160, 162, 168),
+    Accent = Color3.fromRGB(95, 125, 160),
+    Track = Color3.fromRGB(21, 22, 24),
+}
+
+local function new(class, props, parent)
+    local obj = Instance.new(class)
+    for k, v in pairs(props or {}) do obj[k] = v end
+    obj.Parent = parent
+    return obj
+end
+
+local function addCorner(obj, radius)
+    new("UICorner", {CornerRadius = UDim.new(0, radius or 2)}, obj)
+end
+
+local function addStroke(obj)
+    new("UIStroke", {Color = Theme.Border, Thickness = 1}, obj)
+end
+
+local function makeLabel(parent, text, size, color, bold)
+    return new("TextLabel", {
+        BackgroundTransparency = 1,
+        Text = tostring(text or ""),
+        TextColor3 = color or Theme.Text,
+        TextSize = size or 12,
+        Font = bold and Enum.Font.GothamSemibold or Enum.Font.Gotham,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Center,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    }, parent)
+end
+
+local function listLayout(parent, gap)
+    return new("UIListLayout", {
+        Padding = UDim.new(0, gap or 4),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+    }, parent)
+end
+
+local function dragify(handle, target)
+    local active, origin, start
+    handle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            active, origin, start = true, input.Position, target.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then active = false end
+            end)
+        end
+    end)
+    UIS.InputChanged:Connect(function(input)
+        if active and (input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch) then
+            local d = input.Position - origin
+            target.Position = UDim2.new(start.X.Scale, start.X.Offset + d.X,
+                start.Y.Scale, start.Y.Offset + d.Y)
+        end
+    end)
+end
+
+local function sectionAPI(frame, body)
+    local Section = {Frame = frame, Content = body}
+
+    function Section:NewButton(text, description, callback)
+        if type(description) == "function" and callback == nil then
+            callback, description = description, nil
+        end
+        local hasDescription = type(description) == "string" and description ~= ""
+        local button = new("TextButton", {
+            Size = UDim2.new(1, 0, 0, hasDescription and 42 or 28),
+            BackgroundColor3 = Theme.PanelAlt,
+            BorderSizePixel = 0, Text = "", AutoButtonColor = false,
+        }, body)
+        addCorner(button, 2)
+        local title = makeLabel(button, text, 12, Theme.Text)
+        title.Position = UDim2.fromOffset(8, 0)
+        title.Size = UDim2.new(1, -16, 0, hasDescription and 22 or 28)
+        if hasDescription then
+            local desc = makeLabel(button, description, 10, Theme.Muted)
+            desc.Position = UDim2.fromOffset(8, 21)
+            desc.Size = UDim2.new(1, -16, 0, 16)
+        end
+        button.MouseEnter:Connect(function() button.BackgroundColor3 = Theme.Accent end)
+        button.MouseLeave:Connect(function() button.BackgroundColor3 = Theme.PanelAlt end)
+        button.MouseButton1Click:Connect(function()
+            if type(callback) == "function" then
+                local ok, err = pcall(callback)
+                if not ok then warn("[Roblox ImGui] Button callback:", err) end
+            end
+        end)
+        return button
+    end
+
+    function Section:NewLabel(text)
+        local item = makeLabel(body, text, 12, Theme.Muted)
+        item.Size = UDim2.new(1, 0, 0, 22)
+        return item
+    end
+
+    function Section:NewParagraph(title, text)
+        local box = new("Frame", {
+            Size = UDim2.new(1, 0, 0, 54),
+            BackgroundColor3 = Theme.PanelAlt, BorderSizePixel = 0,
+        }, body)
+        addCorner(box, 2)
+        local heading = makeLabel(box, title, 12, Theme.Text, true)
+        heading.Position = UDim2.fromOffset(8, 3)
+        heading.Size = UDim2.new(1, -16, 0, 18)
+        local desc = makeLabel(box, text, 11, Theme.Muted)
+        desc.Position = UDim2.fromOffset(8, 22)
+        desc.Size = UDim2.new(1, -16, 0, 27)
+        desc.TextWrapped = true
+        desc.TextYAlignment = Enum.TextYAlignment.Top
+        return box
+    end
+
+    function Section:NewToggle(text, default, callback)
+        local value = default == true
+        local row = new("TextButton", {
+            Size = UDim2.new(1, 0, 0, 28),
+            BackgroundTransparency = 1, Text = "", AutoButtonColor = false,
+        }, body)
+        local caption = makeLabel(row, text, 12, Theme.Text)
+        caption.Size = UDim2.new(1, -42, 1, 0)
+        local square = new("Frame", {
+            Size = UDim2.fromOffset(16, 16),
+            Position = UDim2.new(1, -18, 0.5, -8),
+            BackgroundColor3 = value and Theme.Accent or Theme.Track,
+            BorderSizePixel = 0,
+        }, row)
+        addCorner(square, 2); addStroke(square)
+        local check = makeLabel(square, value and "✓" or "", 12, Theme.Text, true)
+        check.Size = UDim2.fromScale(1, 1)
+        check.TextXAlignment = Enum.TextXAlignment.Center
+        local api = {}
+        local function set(v, fire)
+            value = v == true
+            square.BackgroundColor3 = value and Theme.Accent or Theme.Track
+            check.Text = value and "✓" or ""
+            if fire and type(callback) == "function" then callback(value) end
+        end
+        row.MouseButton1Click:Connect(function() set(not value, true) end)
+        function api:SetValue(v) set(v, true) end
+        function api:GetValue() return value end
+        return api
+    end
+
+    function Section:NewSlider(text, min, max, default, callback)
+        min, max = tonumber(min) or 0, tonumber(max) or 100
+        if min > max then min, max = max, min end
+        local value = math.clamp(tonumber(default) or min, min, max)
+        local row = new("Frame", {
+            Size = UDim2.new(1, 0, 0, 43), BackgroundTransparency = 1,
+        }, body)
+        local caption = makeLabel(row, text .. ": " .. value, 12, Theme.Text)
+        caption.Size = UDim2.new(1, 0, 0, 18)
+        local bar = new("TextButton", {
+            Position = UDim2.fromOffset(0, 25),
+            Size = UDim2.new(1, 0, 0, 8),
+            BackgroundColor3 = Theme.Track, BorderSizePixel = 0,
+            Text = "", AutoButtonColor = false,
+        }, row)
+        addCorner(bar, 2)
+        local fill = new("Frame", {
+            Size = UDim2.new(max == min and 0 or (value-min)/(max-min), 0, 1, 0),
+            BackgroundColor3 = Theme.Accent, BorderSizePixel = 0,
+        }, bar)
+        addCorner(fill, 2)
+        local dragging = false
+        local function setFromX(x)
+            local p = math.clamp((x - bar.AbsolutePosition.X) / math.max(1, bar.AbsoluteSize.X), 0, 1)
+            value = math.floor(min + (max-min)*p + 0.5)
+            fill.Size = UDim2.new(max == min and 0 or (value-min)/(max-min), 0, 1, 0)
+            caption.Text = text .. ": " .. value
+            if type(callback) == "function" then callback(value) end
+        end
+        bar.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                dragging = true; setFromX(input.Position.X)
+            end
+        end)
+        UIS.InputChanged:Connect(function(input)
+            if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+                setFromX(input.Position.X)
+            end
+        end)
+        UIS.InputEnded:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then dragging = false end
+        end)
+        local api = {}
+        function api:SetValue(v)
+            value = math.clamp(tonumber(v) or min, min, max)
+            fill.Size = UDim2.new(max == min and 0 or (value-min)/(max-min), 0, 1, 0)
+            caption.Text = text .. ": " .. value
+            if type(callback) == "function" then callback(value) end
+        end
+        function api:GetValue() return value end
+        return api
+    end
+
+    function Section:NewDropdown(text, options, callback)
+        options = options or {}
+        local selected
+        local row = new("Frame", {Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1}, body)
+        local button = new("TextButton", {
+            Size = UDim2.fromScale(1, 1), BackgroundColor3 = Theme.PanelAlt,
+            BorderSizePixel = 0, Text = "  " .. tostring(text) .. ": Select...",
+            TextColor3 = Theme.Text, TextSize = 12, Font = Enum.Font.Gotham,
+            TextXAlignment = Enum.TextXAlignment.Left, AutoButtonColor = false,
+        }, row)
+        addCorner(button, 2)
+        local popup = new("Frame", {
+            Position = UDim2.new(0, 0, 1, 2), Size = UDim2.new(1, 0, 0, 0),
+            BackgroundColor3 = Theme.TitleBar, BorderSizePixel = 0,
+            Visible = false, ClipsDescendants = true, ZIndex = 10,
+        }, row)
+        listLayout(popup, 1)
+        local function rebuild()
+            for _, child in ipairs(popup:GetChildren()) do
+                if child:IsA("TextButton") then child:Destroy() end
+            end
+            for _, option in ipairs(options) do
+                local choice = new("TextButton", {
+                    Size = UDim2.new(1, 0, 0, 24), BackgroundColor3 = Theme.TitleBar,
+                    BorderSizePixel = 0, Text = "  " .. tostring(option),
+                    TextColor3 = Theme.Text, TextSize = 11, Font = Enum.Font.Gotham,
+                    TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 11,
+                }, popup)
+                choice.MouseButton1Click:Connect(function()
+                    selected = option
+                    button.Text = "  " .. tostring(text) .. ": " .. tostring(option)
+                    popup.Visible = false; row.Size = UDim2.new(1, 0, 0, 30)
+                    if type(callback) == "function" then callback(option) end
+                end)
+            end
+            popup.Size = UDim2.new(1, 0, 0, math.min(#options * 25, 125))
+        end
+        rebuild()
+        button.MouseButton1Click:Connect(function()
+            popup.Visible = not popup.Visible
+            row.Size = UDim2.new(1, 0, 0, popup.Visible and 32 + popup.Size.Y.Offset or 30)
+        end)
+        local api = {}
+        function api:SetOptions(items) options = items or {}; rebuild() end
+        function api:SetValue(v)
+            if table.find(options, v) then
+                selected = v; button.Text = "  " .. tostring(text) .. ": " .. tostring(v)
+                if type(callback) == "function" then callback(v) end
+                return true
+            end
+            return false
+        end
+        function api:GetValue() return selected end
+        return api
+    end
+
+    return Section
+end
+
+function UI.CreateWindow(title, subtitle, version)
+    local player = Players.LocalPlayer
+    assert(player, "Roblox ImGui must be initialized from a LocalScript.")
+    local playerGui = player:WaitForChild("PlayerGui")
+    local old = playerGui:FindFirstChild("RobloxImGui")
+    if old then old:Destroy() end
+
+    local gui = new("ScreenGui", {
+        Name = "RobloxImGui", ResetOnSpawn = false,
+        ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 20,
+    }, playerGui)
+
+    local main = new("Frame", {
+        Name = "MainWindow", Size = UDim2.fromOffset(560, 390),
+        Position = UDim2.new(0.5, -280, 0.5, -195),
+        BackgroundColor3 = Theme.Window, BorderSizePixel = 0, ClipsDescendants = true,
+    }, gui)
+    addCorner(main, 3); addStroke(main)
+
+    local top = new("Frame", {
+        Name = "TitleBar", Size = UDim2.new(1, 0, 0, 30),
+        BackgroundColor3 = Theme.TitleBar, BorderSizePixel = 0,
+    }, main)
+    local titleLabel = makeLabel(top, title or "Roblox ImGui", 13, Theme.Text, true)
+    titleLabel.Position = UDim2.fromOffset(10, 0)
+    titleLabel.Size = UDim2.new(1, -170, 1, 0)
+    local meta = makeLabel(top, table.concat({subtitle or "", version or ""}, "  "), 10, Theme.Muted)
+    meta.AnchorPoint = Vector2.new(1, 0)
+    meta.Position = UDim2.new(1, -10, 0, 0)
+    meta.Size = UDim2.fromOffset(150, 30)
+    meta.TextXAlignment = Enum.TextXAlignment.Right
+    dragify(top, main)
+
+    local tabBar = new("ScrollingFrame", {
+        Name = "TabBar", Position = UDim2.fromOffset(0, 30),
+        Size = UDim2.new(0, 112, 1, -30), BackgroundColor3 = Theme.Panel,
+        BorderSizePixel = 0, ScrollBarThickness = 2,
+        ScrollBarImageColor3 = Theme.Accent, AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        CanvasSize = UDim2.new(0, 0, 0, 0),
+    }, main)
+    listLayout(tabBar, 2)
+    new("UIPadding", {
+        PaddingTop = UDim.new(0, 6), PaddingLeft = UDim.new(0, 5),
+        PaddingRight = UDim.new(0, 5),
+    }, tabBar)
+
+    local pages = new("Frame", {
+        Name = "TabContent", Position = UDim2.fromOffset(112, 30),
+        Size = UDim2.new(1, -112, 1, -30),
+        BackgroundColor3 = Theme.Window, BorderSizePixel = 0,
+    }, main)
+
+    local Window = {ScreenGui = gui, Frame = main, Tabs = {}, _activeTab = nil}
+
+    function Window:NewTab(name)
+        local tabButton = new("TextButton", {
+            Name = tostring(name), Size = UDim2.new(1, 0, 0, 28),
+            BackgroundColor3 = Theme.Panel, BorderSizePixel = 0,
+            Text = tostring(name), TextColor3 = Theme.Muted, TextSize = 11,
+            Font = Enum.Font.Gotham, TextXAlignment = Enum.TextXAlignment.Left,
+            AutoButtonColor = false,
+        }, tabBar)
+        new("UIPadding", {PaddingLeft = UDim.new(0, 8)}, tabButton)
+
+        local page = new("ScrollingFrame", {
+            Name = tostring(name) .. "Page", Size = UDim2.fromScale(1, 1),
+            BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3,
+            ScrollBarImageColor3 = Theme.Accent, AutomaticCanvasSize = Enum.AutomaticSize.Y,
+            CanvasSize = UDim2.new(0, 0, 0, 0), Visible = false,
+        }, pages)
+        new("UIPadding", {
+            PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10),
+            PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12),
+        }, page)
+        listLayout(page, 8)
+
+        local Tab = {Name = name, Button = tabButton, Page = page}
+        function Tab:NewSection(sectionName)
+            local section = new("Frame", {
+                Name = tostring(sectionName), Size = UDim2.new(1, 0, 0, 0),
+                AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = Theme.Panel,
+                BorderSizePixel = 0,
+            }, page)
+            addCorner(section, 2); addStroke(section)
+            local header = new("Frame", {
+                Size = UDim2.new(1, 0, 0, 25),
+                BackgroundColor3 = Theme.PanelAlt, BorderSizePixel = 0,
+            }, section)
+            local heading = makeLabel(header, sectionName, 11, Theme.Text, true)
+            heading.Position = UDim2.fromOffset(8, 0)
+            heading.Size = UDim2.new(1, -16, 1, 0)
+            local body = new("Frame", {
+                Position = UDim2.fromOffset(8, 31), Size = UDim2.new(1, -16, 0, 0),
+                AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+            }, section)
+            listLayout(body, 5)
+            new("UIPadding", {PaddingBottom = UDim.new(0, 8)}, body)
+            return sectionAPI(section, body)
+        end
+
+        local function activate()
+            if Window._activeTab then
+                Window._activeTab.Page.Visible = false
+                Window._activeTab.Button.BackgroundColor3 = Theme.Panel
+                Window._activeTab.Button.TextColor3 = Theme.Muted
+            end
+            Window._activeTab = Tab
+            page.Visible = true
+            tabButton.BackgroundColor3 = Theme.Accent
+            tabButton.TextColor3 = Theme.Text
+        end
+        tabButton.MouseButton1Click:Connect(activate)
+        table.insert(Window.Tabs, Tab)
+        if not Window._activeTab then activate() end
+        return Tab
+    end
+
+    function Window:Destroy() gui:Destroy() end
+    function Window:Toggle(value)
+        if value == nil then main.Visible = not main.Visible else main.Visible = value == true end
+    end
+    function Window:SetTitle(value) titleLabel.Text = tostring(value or "") end
+    return Window
+end
+
+-- Compatibility convenience alias; UI3-style methods remain colon-callable.
+function UI.CreateMain(title, subtitle, version)
+    return UI.CreateWindow(title, subtitle, version)
+end
+
+function UI.SetTheme(colors)
+    if type(colors) ~= "table" then return false end
+    for key, value in pairs(colors) do
+        if Theme[key] ~= nil and typeof(value) == "Color3" then Theme[key] = value end
+    end
+    return true
+end
+
+return UI
