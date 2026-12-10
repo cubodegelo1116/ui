@@ -1,6 +1,6 @@
 --[[
     ROBLOX IMGUI
-    Version: 0.0.7
+    Version: 0.0.8
     Style: Dear ImGui Classic (dark)
     Author: PDDev
 
@@ -19,10 +19,11 @@
 
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
 local TextService = game:GetService("TextService")
 
 local UI = {
-    Version = "0.0.7",
+    Version = "0.0.8",
     FullWidthButtons = false
 }
 
@@ -297,6 +298,95 @@ local function Drag(handle, target, bind)
             activeInput = nil
         end
     end)
+end
+
+-- Posicao do ponteiro em coordenadas de tela (mesmo espaco do AbsolutePosition
+-- porque a ScreenGui usa IgnoreGuiInset = true)
+local function PointerPosition(input)
+    if input.UserInputType == Enum.UserInputType.Touch then
+        return Vector2.new(input.Position.X, input.Position.Y) + GuiService:GetGuiInset()
+    end
+
+    return UIS:GetMouseLocation()
+end
+
+-- Campo de texto pequeno (usado no color picker: R G B / H S V / Hex)
+-- onCommit(texto) retorna true se aceitou; false = volta ao valor anterior
+local function Field(parent, prefix, onCommit)
+    local frame = Create("Frame", {
+        BackgroundColor3 = Theme.Frame
+    }, parent)
+
+    local boxX = 4
+
+    if prefix then
+        local tag = MakeLabel(frame, prefix, Theme.Muted)
+        tag.Position = UDim2.fromOffset(4, 0)
+        tag.Size = UDim2.new(0, 12, 1, 0)
+        boxX = 16
+    end
+
+    local box = Create("TextBox", {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(boxX, 0),
+        Size = UDim2.new(1, -(boxX + 2), 1, 0),
+        Text = "",
+        TextXAlignment = Enum.TextXAlignment.Left,
+        ClearTextOnFocus = false
+    }, frame)
+
+    local hovering = false
+    local focused = false
+    local last = ""
+
+    local function Refresh()
+        if focused then
+            frame.BackgroundColor3 = Theme.FrameActive
+        elseif hovering then
+            frame.BackgroundColor3 = Theme.FrameHover
+        else
+            frame.BackgroundColor3 = Theme.Frame
+        end
+    end
+
+    frame.MouseEnter:Connect(function()
+        hovering = true
+        Refresh()
+    end)
+
+    frame.MouseLeave:Connect(function()
+        hovering = false
+        Refresh()
+    end)
+
+    box.Focused:Connect(function()
+        focused = true
+        Refresh()
+    end)
+
+    box.FocusLost:Connect(function()
+        focused = false
+        Refresh()
+
+        if not onCommit(box.Text) then
+            box.Text = last
+        end
+    end)
+
+    local field = {
+        Frame = frame,
+        Box = box
+    }
+
+    function field.SetText(text)
+        last = text
+
+        if not focused then
+            box.Text = text
+        end
+    end
+
+    return field
 end
 
 --==================================================
@@ -743,7 +833,7 @@ local function BuildComponents(parent, window)
         current.Size = UDim2.new(1, -(Theme.ItemHeight + 6), 1, 0)
         current.TextTruncate = Enum.TextTruncate.AtEnd
 
-        local arrow = Create("TextLabel", {
+        Create("TextLabel", {
             Position = UDim2.new(1, -Theme.ItemHeight, 0, 0),
             Size = UDim2.fromOffset(Theme.ItemHeight, Theme.ItemHeight),
             BackgroundColor3 = Theme.Button,
@@ -1000,7 +1090,9 @@ local function BuildComponents(parent, window)
         return object
     end
 
-    -- COLOR PICKER (swatch quadrado a esquerda + label a direita)
+    -- COLOR PICKER (igual ao ColorEdit3 + ColorPicker3 do Dear ImGui)
+    --   linha: [R][G][B][swatch] label
+    --   popup: quadrado SV + barra de hue + Current/Original + R G B / H S V / Hex
 
     function API:NewColorPicker(text, defaultColor, callback)
 
@@ -1008,90 +1100,393 @@ local function BuildComponents(parent, window)
             and defaultColor
             or Color3.fromRGB(255, 255, 255)
 
+        local h, s, v = value:ToHSV()
+        local original = value
+
+        local Apply, SetFromColor, SetChannel, SetHSV
+
+        local function ToRGB(color)
+            return math.floor(color.R * 255 + 0.5),
+                math.floor(color.G * 255 + 0.5),
+                math.floor(color.B * 255 + 0.5)
+        end
+
+        ----------------------------------------------------------
+        -- LINHA (campos R G B + swatch + label)
+
         local row = MakeRow(parent)
 
+        local widget = Create("Frame", {
+            Size = UDim2.new(Theme.WidgetWidth, 0, 1, 0),
+            BackgroundTransparency = 1
+        }, row)
+
+        AddList(widget, 4, Enum.FillDirection.Horizontal)
+
+        local inlineFields = {}
+
+        for index, letter in ipairs({ "R", "G", "B" }) do
+            local field = Field(widget, letter, function(input)
+                local n = tonumber(input)
+                if not n then return false end
+
+                SetChannel(index, Clamp(math.floor(n + 0.5), 0, 255))
+                return true
+            end)
+
+            field.Frame.LayoutOrder = index
+            field.Frame.Size = UDim2.new(1 / 3, -11, 1, 0)
+            inlineFields[index] = field
+        end
+
         local swatch = Create("TextButton", {
+            LayoutOrder = 4,
             Size = UDim2.fromOffset(Theme.ItemHeight, Theme.ItemHeight),
             BackgroundColor3 = value,
             BorderSizePixel = 1,
             BorderColor3 = Theme.WindowBorder
-        }, row)
+        }, widget)
 
-        local caption = MakeLabel(row, text)
-        caption.Position = UDim2.fromOffset(Theme.ItemHeight + 6, 0)
-        caption.Size = UDim2.new(1, -(Theme.ItemHeight + 6), 1, 0)
+        RowLabel(row, text)
 
-        local colors = {
-            Color3.fromRGB(255, 255, 255),
-            Color3.fromRGB(255, 70, 70),
-            Color3.fromRGB(255, 150, 50),
-            Color3.fromRGB(255, 220, 60),
-            Color3.fromRGB(80, 220, 100),
-            Color3.fromRGB(50, 170, 255),
-            Color3.fromRGB(100, 100, 255),
-            Color3.fromRGB(190, 80, 255),
-            Color3.fromRGB(255, 100, 190),
-            Color3.fromRGB(30, 30, 30),
-            Color3.fromRGB(100, 100, 100),
-            Color3.fromRGB(0, 0, 0)
-        }
+        ----------------------------------------------------------
+        -- POPUP
 
-        local COLS, CELL, GAP, PAD = 6, 24, 4, 5
-        local rows = math.ceil(#colors / COLS)
+        local SQ, HUEW, GAP, PAD, RIGHT = 160, 16, 6, 8, 90
 
-        local paletteWidth = COLS * CELL + (COLS - 1) * GAP + PAD * 2
-        local paletteHeight = rows * CELL + (rows - 1) * GAP + PAD * 2
+        local popupWidth = PAD + SQ + GAP + HUEW + PAD + RIGHT + PAD
+        local popupHeight = PAD + SQ + PAD + 3 * 20 + 2 * 4 + PAD
 
-        local palette = Create("Frame", {
+        local popup = Create("Frame", {
             BackgroundColor3 = Theme.Popup,
             BorderSizePixel = 1,
             BorderColor3 = Theme.WindowBorder,
             Visible = false
         }, window.Overlay)
 
-        AddPadding(palette, PAD, PAD, PAD, PAD)
+        -- quadrado Saturation / Value
 
-        Create("UIGridLayout", {
-            CellSize = UDim2.fromOffset(CELL, CELL),
-            CellPadding = UDim2.fromOffset(GAP, GAP),
-            SortOrder = Enum.SortOrder.LayoutOrder
-        }, palette)
+        local square = Create("TextButton", {
+            Position = UDim2.fromOffset(PAD, PAD),
+            Size = UDim2.fromOffset(SQ, SQ),
+            BackgroundColor3 = Color3.fromHSV(h, 1, 1)
+        }, popup)
 
-        local function SetColor(color, fire)
-            if typeof(color) ~= "Color3" then return end
+        local white = Create("Frame", {
+            Size = UDim2.fromScale(1, 1),
+            BackgroundColor3 = Color3.new(1, 1, 1)
+        }, square)
 
-            value = color
+        Create("UIGradient", {
+            Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 0),
+                NumberSequenceKeypoint.new(1, 1)
+            })
+        }, white)
+
+        local black = Create("Frame", {
+            Size = UDim2.fromScale(1, 1),
+            BackgroundColor3 = Color3.new(0, 0, 0)
+        }, square)
+
+        Create("UIGradient", {
+            Rotation = 90,
+            Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 1),
+                NumberSequenceKeypoint.new(1, 0)
+            })
+        }, black)
+
+        local cursor = Create("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Size = UDim2.fromOffset(0, 0),
+            BackgroundTransparency = 1
+        }, square)
+
+        local function Ring(size, color, thickness)
+            local ring = Create("Frame", {
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.fromScale(0.5, 0.5),
+                Size = UDim2.fromOffset(size, size),
+                BackgroundTransparency = 1
+            }, cursor)
+
+            Create("UICorner", { CornerRadius = UDim.new(1, 0) }, ring)
+            Create("UIStroke", { Color = color, Thickness = thickness }, ring)
+        end
+
+        Ring(10, Color3.new(1, 1, 1), 1.5)
+        Ring(13, Color3.new(0, 0, 0), 1)
+
+        -- barra de hue
+
+        local hueBar = Create("TextButton", {
+            Position = UDim2.fromOffset(PAD + SQ + GAP, PAD),
+            Size = UDim2.fromOffset(HUEW, SQ),
+            BackgroundColor3 = Color3.new(1, 1, 1)
+        }, popup)
+
+        local hueKeys = {}
+
+        for i = 0, 6 do
+            table.insert(
+                hueKeys,
+                ColorSequenceKeypoint.new(i / 6, Color3.fromHSV(i % 6 / 6, 1, 1))
+            )
+        end
+
+        Create("UIGradient", {
+            Rotation = 90,
+            Color = ColorSequence.new(hueKeys)
+        }, hueBar)
+
+        local hueCursor = Create("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Size = UDim2.new(1, 4, 0, 4),
+            BackgroundColor3 = Color3.new(1, 1, 1),
+            BorderSizePixel = 1,
+            BorderColor3 = Color3.new(0, 0, 0)
+        }, hueBar)
+
+        -- Current / Original
+
+        local rx = PAD + SQ + GAP + HUEW + PAD
+
+        local function SmallLabel(label, y)
+            local l = MakeLabel(popup, label, Theme.Muted, Theme.TextSize - 1)
+            l.Position = UDim2.fromOffset(rx, y)
+            l.Size = UDim2.fromOffset(RIGHT, 14)
+        end
+
+        SmallLabel("Current", PAD)
+
+        local current = Create("Frame", {
+            Position = UDim2.fromOffset(rx, PAD + 16),
+            Size = UDim2.fromOffset(RIGHT, 36),
+            BackgroundColor3 = value,
+            BorderSizePixel = 1,
+            BorderColor3 = Theme.WindowBorder
+        }, popup)
+
+        SmallLabel("Original", PAD + 58)
+
+        local originalSwatch = Create("TextButton", {
+            Position = UDim2.fromOffset(rx, PAD + 74),
+            Size = UDim2.fromOffset(RIGHT, 36),
+            BackgroundColor3 = original,
+            BorderSizePixel = 1,
+            BorderColor3 = Theme.WindowBorder
+        }, popup)
+
+        -- campos: RGB / HSV / Hex
+
+        local function FieldRow(y)
+            local r = Create("Frame", {
+                Position = UDim2.fromOffset(PAD, y),
+                Size = UDim2.fromOffset(popupWidth - PAD * 2, 20),
+                BackgroundTransparency = 1
+            }, popup)
+
+            AddList(r, 4, Enum.FillDirection.Horizontal)
+            return r
+        end
+
+        local y0 = PAD + SQ + PAD
+
+        local rgbRow = FieldRow(y0)
+        local hsvRow = FieldRow(y0 + 24)
+        local hexRow = FieldRow(y0 + 48)
+
+        local rgbFields = {}
+        local hsvFields = {}
+
+        for index, letter in ipairs({ "R", "G", "B" }) do
+            local field = Field(rgbRow, letter, function(input)
+                local n = tonumber(input)
+                if not n then return false end
+
+                SetChannel(index, Clamp(math.floor(n + 0.5), 0, 255))
+                return true
+            end)
+
+            field.Frame.LayoutOrder = index
+            field.Frame.Size = UDim2.new(1 / 3, -3, 1, 0)
+            rgbFields[index] = field
+        end
+
+        for index, letter in ipairs({ "H", "S", "V" }) do
+            local field = Field(hsvRow, letter, function(input)
+                local n = tonumber(input)
+                if not n then return false end
+
+                SetHSV(index, Clamp(n, 0, 255) / 255)
+                return true
+            end)
+
+            field.Frame.LayoutOrder = index
+            field.Frame.Size = UDim2.new(1 / 3, -3, 1, 0)
+            hsvFields[index] = field
+        end
+
+        local hexField = Field(hexRow, nil, function(input)
+            local hex = string.match(input, "^%s*#?(%x%x%x%x%x%x)%s*$")
+            if not hex then return false end
+
+            SetFromColor(Color3.fromRGB(
+                tonumber(string.sub(hex, 1, 2), 16),
+                tonumber(string.sub(hex, 3, 4), 16),
+                tonumber(string.sub(hex, 5, 6), 16)
+            ))
+
+            return true
+        end)
+
+        hexField.Frame.Size = UDim2.fromScale(1, 1)
+
+        ----------------------------------------------------------
+        -- LOGICA
+
+        Apply = function(fire)
+            value = Color3.fromHSV(h, s, v)
+
             swatch.BackgroundColor3 = value
-            window.ClosePopup()
+            current.BackgroundColor3 = value
+            square.BackgroundColor3 = Color3.fromHSV(h, 1, 1)
+            cursor.Position = UDim2.new(s, 0, 1 - v, 0)
+            hueCursor.Position = UDim2.new(0.5, 0, h, 0)
+
+            local r, g, b = ToRGB(value)
+            local rgb = { r, g, b }
+            local hsv = { h, s, v }
+
+            for i = 1, 3 do
+                inlineFields[i].SetText(tostring(rgb[i]))
+                rgbFields[i].SetText(tostring(rgb[i]))
+                hsvFields[i].SetText(tostring(math.floor(hsv[i] * 255 + 0.5)))
+            end
+
+            hexField.SetText(string.format("#%02X%02X%02X", r, g, b))
 
             if fire then
                 SafeCallback(callback, value)
             end
         end
 
-        for index, color in ipairs(colors) do
-            local choice = Create("TextButton", {
-                LayoutOrder = index,
-                BackgroundColor3 = color,
-                BorderSizePixel = 1,
-                BorderColor3 = Theme.WindowBorder
-            }, palette)
+        SetFromColor = function(color)
+            local nh, ns, nv = color:ToHSV()
 
-            choice.MouseButton1Click:Connect(function()
-                SetColor(color, true)
-            end)
+            -- preserva o hue quando a cor e cinza/preta (igual ao ImGui)
+            if ns > 0 and nv > 0 then
+                h = nh
+            end
+
+            s, v = ns, nv
+            Apply(true)
         end
 
-        swatch.MouseButton1Click:Connect(function()
-            window.OpenPopup(palette, swatch, paletteWidth, paletteHeight)
+        SetChannel = function(index, n)
+            local r, g, b = ToRGB(value)
+
+            if index == 1 then
+                r = n
+            elseif index == 2 then
+                g = n
+            else
+                b = n
+            end
+
+            SetFromColor(Color3.fromRGB(r, g, b))
+        end
+
+        SetHSV = function(index, n)
+            if index == 1 then
+                h = n
+            elseif index == 2 then
+                s = n
+            else
+                v = n
+            end
+
+            Apply(true)
+        end
+
+        -- arrastar no quadrado SV / barra de hue
+
+        local dragging
+        local dragInput
+
+        local function UpdateDrag(input)
+            local p = PointerPosition(input)
+
+            if dragging == "sv" then
+                local rel = p - square.AbsolutePosition
+                local size = square.AbsoluteSize
+
+                s = Clamp(rel.X / math.max(1, size.X), 0, 1)
+                v = 1 - Clamp(rel.Y / math.max(1, size.Y), 0, 1)
+            elseif dragging == "hue" then
+                h = Clamp(
+                    (p.Y - hueBar.AbsolutePosition.Y) / math.max(1, hueBar.AbsoluteSize.Y),
+                    0,
+                    1
+                )
+            end
+
+            Apply(true)
+        end
+
+        local function BeginDrag(mode)
+            return function(input)
+                if input.UserInputType == Enum.UserInputType.MouseButton1
+                or input.UserInputType == Enum.UserInputType.Touch then
+                    dragging = mode
+                    dragInput = input
+                    UpdateDrag(input)
+                end
+            end
+        end
+
+        square.InputBegan:Connect(BeginDrag("sv"))
+        hueBar.InputBegan:Connect(BeginDrag("hue"))
+
+        window.Bind(UIS.InputChanged, function(input)
+            if not dragging then return end
+
+            if input.UserInputType == Enum.UserInputType.MouseMovement
+            or (input.UserInputType == Enum.UserInputType.Touch and input == dragInput) then
+                UpdateDrag(input)
+            end
         end)
+
+        window.Bind(UIS.InputEnded, function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+                dragging = nil
+                dragInput = nil
+            end
+        end)
+
+        originalSwatch.MouseButton1Click:Connect(function()
+            SetFromColor(original)
+        end)
+
+        swatch.MouseButton1Click:Connect(function()
+            original = value
+            originalSwatch.BackgroundColor3 = original
+
+            window.OpenPopup(popup, swatch, popupWidth, popupHeight)
+        end)
+
+        Apply(false)
 
         local object = {
             Instance = row
         }
 
         function object:SetValue(color)
-            SetColor(color, true)
+            if typeof(color) ~= "Color3" then return end
+
+            SetFromColor(color)
         end
 
         function object:GetValue()
