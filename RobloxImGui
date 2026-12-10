@@ -1,6 +1,6 @@
 --[[
     ROBLOX IMGUI
-    Version: 0.0.8
+    Version: 0.0.9
     Style: Dear ImGui Classic (dark)
     Author: PDDev
 
@@ -23,7 +23,7 @@ local GuiService = game:GetService("GuiService")
 local TextService = game:GetService("TextService")
 
 local UI = {
-    Version = "0.0.8",
+    Version = "0.0.9",
     FullWidthButtons = false
 }
 
@@ -303,11 +303,18 @@ end
 -- Posicao do ponteiro em coordenadas de tela (mesmo espaco do AbsolutePosition
 -- porque a ScreenGui usa IgnoreGuiInset = true)
 local function PointerPosition(input)
-    if input.UserInputType == Enum.UserInputType.Touch then
-        return Vector2.new(input.Position.X, input.Position.Y) + GuiService:GetGuiInset()
+    -- ScreenGui.IgnoreGuiInset = true: AbsolutePosition comeca no topo real da tela.
+    -- GetMouseLocation/Input.Position incluem o inset do CoreGui, entao removemos
+    -- o mesmo deslocamento nos dois modos (mouse e touch).
+    local position
+    if input and input.UserInputType == Enum.UserInputType.Touch then
+        position = Vector2.new(input.Position.X, input.Position.Y)
+    else
+        position = UIS:GetMouseLocation()
     end
 
-    return UIS:GetMouseLocation()
+    local inset = GuiService:GetGuiInset()
+    return position - Vector2.new(inset.X, inset.Y)
 end
 
 -- Campo de texto pequeno (usado no color picker: R G B / H S V / Hex)
@@ -404,7 +411,8 @@ local METHODS = {
     "NewSearchDropdown",
     "NewCooldownButton",
     "NewTextBox",
-    "NewColorPicker"
+    "NewColorPicker",
+    "NewColorPickerTriangle"
 }
 
 local function BuildComponents(parent, window)
@@ -1094,7 +1102,14 @@ local function BuildComponents(parent, window)
     --   linha: [R][G][B][swatch] label
     --   popup: quadrado SV + barra de hue + Current/Original + R G B / H S V / Hex
 
-    function API:NewColorPicker(text, defaultColor, callback)
+    function API:NewColorPicker(text, defaultColor, callback, pickerStyle)
+
+        local pickerVariant = string.lower(tostring(pickerStyle or "square"))
+        if pickerVariant ~= "triangle" and pickerVariant ~= "triangular" then
+            pickerVariant = "square"
+        else
+            pickerVariant = "triangle"
+        end
 
         local value = typeof(defaultColor) == "Color3"
             and defaultColor
@@ -1169,33 +1184,54 @@ local function BuildComponents(parent, window)
         local square = Create("TextButton", {
             Position = UDim2.fromOffset(PAD, PAD),
             Size = UDim2.fromOffset(SQ, SQ),
-            BackgroundColor3 = Color3.fromHSV(h, 1, 1)
+            BackgroundColor3 = Color3.fromHSV(h, 1, 1),
+            ClipsDescendants = true
         }, popup)
 
-        local white = Create("Frame", {
-            Size = UDim2.fromScale(1, 1),
-            BackgroundColor3 = Color3.new(1, 1, 1)
-        }, square)
+        local triangleRows = {}
+        if pickerVariant == "square" then
+            local white = Create("Frame", {
+                Size = UDim2.fromScale(1, 1),
+                BackgroundColor3 = Color3.new(1, 1, 1)
+            }, square)
 
-        Create("UIGradient", {
-            Transparency = NumberSequence.new({
-                NumberSequenceKeypoint.new(0, 0),
-                NumberSequenceKeypoint.new(1, 1)
-            })
-        }, white)
+            Create("UIGradient", {
+                Transparency = NumberSequence.new({
+                    NumberSequenceKeypoint.new(0, 0),
+                    NumberSequenceKeypoint.new(1, 1)
+                })
+            }, white)
 
-        local black = Create("Frame", {
-            Size = UDim2.fromScale(1, 1),
-            BackgroundColor3 = Color3.new(0, 0, 0)
-        }, square)
+            local black = Create("Frame", {
+                Size = UDim2.fromScale(1, 1),
+                BackgroundColor3 = Color3.new(0, 0, 0)
+            }, square)
 
-        Create("UIGradient", {
-            Rotation = 90,
-            Transparency = NumberSequence.new({
-                NumberSequenceKeypoint.new(0, 1),
-                NumberSequenceKeypoint.new(1, 0)
-            })
-        }, black)
+            Create("UIGradient", {
+                Rotation = 90,
+                Transparency = NumberSequence.new({
+                    NumberSequenceKeypoint.new(0, 1),
+                    NumberSequenceKeypoint.new(1, 0)
+                })
+            }, black)
+        else
+            square.BackgroundTransparency = 1
+            -- Triangulo HSV rasterizado em faixas horizontais com gradiente.
+            -- Vertices: hue no topo, branco embaixo/esquerda e preto embaixo/direita.
+            local bands = 40
+            for i = 0, bands - 1 do
+                local y = (i + 0.5) / bands
+                local half = (1 - y) * 0.5
+                local band = Create("Frame", {
+                    Position = UDim2.new(half, 0, i / bands, 0),
+                    Size = UDim2.new(y, 0, 1 / bands + 0.004, 0),
+                    BackgroundColor3 = Color3.new(1, 1, 1),
+                    BorderSizePixel = 0
+                }, square)
+                local gradient = Create("UIGradient", {}, band)
+                triangleRows[#triangleRows + 1] = { Gradient = gradient, Y = y }
+            end
+        end
 
         local cursor = Create("Frame", {
             AnchorPoint = Vector2.new(0.5, 0.5),
@@ -1351,8 +1387,23 @@ local function BuildComponents(parent, window)
 
             swatch.BackgroundColor3 = value
             current.BackgroundColor3 = value
-            square.BackgroundColor3 = Color3.fromHSV(h, 1, 1)
-            cursor.Position = UDim2.new(s, 0, 1 - v, 0)
+            local hueColor = Color3.fromHSV(h, 1, 1)
+            square.BackgroundColor3 = hueColor
+            if pickerVariant == "square" then
+                cursor.Position = UDim2.new(s, 0, 1 - v, 0)
+            else
+                local y = Clamp(1 - (v * s), 0, 1)
+                local xWithin = y <= 0.0001 and 0.5 or Clamp((1 - v) / y, 0, 1)
+                local x = 0.5 * (1 - y) + xWithin * y
+                cursor.Position = UDim2.new(x, 0, y, 0)
+
+                for _, item in ipairs(triangleRows) do
+                    local bandY = item.Y
+                    local left = hueColor * (1 - bandY) + Color3.new(1, 1, 1) * (bandY)
+                    local right = hueColor * (1 - bandY)
+                    item.Gradient.Color = ColorSequence.new(left, right)
+                end
+            end
             hueCursor.Position = UDim2.new(0.5, 0, h, 0)
 
             local r, g, b = ToRGB(value)
@@ -1421,9 +1472,28 @@ local function BuildComponents(parent, window)
             if dragging == "sv" then
                 local rel = p - square.AbsolutePosition
                 local size = square.AbsoluteSize
+                local px = Clamp(rel.X / math.max(1, size.X), 0, 1)
+                local py = Clamp(rel.Y / math.max(1, size.Y), 0, 1)
 
-                s = Clamp(rel.X / math.max(1, size.X), 0, 1)
-                v = 1 - Clamp(rel.Y / math.max(1, size.Y), 0, 1)
+                if pickerVariant == "square" then
+                    s = px
+                    v = 1 - py
+                else
+                    local half = (1 - py) * 0.5
+                    local xWithin = py <= 0.0001 and 0.5 or Clamp((px - half) / math.max(0.0001, py), 0, 1)
+                    local hueColor = Color3.fromHSV(h, 1, 1)
+                    local hueWeight = 1 - py
+                    local whiteWeight = py * (1 - xWithin)
+                    local blackWeight = py * xWithin
+                    local selected = hueColor * hueWeight
+                        + Color3.new(1, 1, 1) * whiteWeight
+                        + Color3.new(0, 0, 0) * blackWeight
+                    local nh, ns, nv = selected:ToHSV()
+                    if ns > 0 and nv > 0 then
+                        h = nh
+                    end
+                    s, v = ns, nv
+                end
             elseif dragging == "hue" then
                 h = Clamp(
                     (p.Y - hueBar.AbsolutePosition.Y) / math.max(1, hueBar.AbsoluteSize.Y),
@@ -1460,7 +1530,7 @@ local function BuildComponents(parent, window)
 
         window.Bind(UIS.InputEnded, function(input)
             if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
+            or (dragInput and input == dragInput) then
                 dragging = nil
                 dragInput = nil
             end
@@ -1496,6 +1566,10 @@ local function BuildComponents(parent, window)
         return object
     end
 
+    function API:NewColorPickerTriangle(text, defaultColor, callback)
+        return self:NewColorPicker(text, defaultColor, callback, "triangle")
+    end
+
     return API
 end
 
@@ -1503,7 +1577,16 @@ end
 -- WINDOW
 --==================================================
 
-function UI.CreateWindow(title, subtitle, version)
+function UI.CreateWindow(a, b, c, d)
+
+    local title
+    local subtitle
+    local version
+    if a == UI then
+        title, subtitle, version = b, c, d
+    else
+        title, subtitle, version = a, b, c
+    end
 
     local player = Players.LocalPlayer
     assert(player, "CreateWindow must be called from a LocalScript")
