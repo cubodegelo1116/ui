@@ -1,6 +1,6 @@
 --[[
     ROBLOX IMGUI
-    Version: 0.0.9
+    Version: 0.1.0
     Style: Dear ImGui Classic (dark)
     Author: PDDev
 
@@ -11,7 +11,7 @@
     NewLabel / NewParagraph / NewSeparator
     NewDropdown / NewSearchDropdown
     NewCooldownButton / NewTextBox
-    NewColorPicker / NewNotification
+    NewColorPicker (square | triangle) / NewColorPickerTriangle / NewNotification
 
     Opcoes globais:
     UI.FullWidthButtons = false  -- true = botoes ocupam a largura toda
@@ -21,9 +21,10 @@ local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
 local GuiService = game:GetService("GuiService")
 local TextService = game:GetService("TextService")
+local TweenService = game:GetService("TweenService")
 
 local UI = {
-    Version = "0.0.9",
+    Version = "1.0.0",
     FullWidthButtons = false
 }
 
@@ -108,11 +109,41 @@ local function Create(class, properties, parent)
     return obj
 end
 
+-- Converte qualquer valor em texto seguro.
+-- Evita aparecer "table: 0x1a2b3c" / "function: 0x1a2b3c" na tela quando um
+-- metodo e chamado com '.' em vez de ':' (os argumentos andam uma casa).
+local function ToText(value)
+    local kind = typeof(value)
+
+    if kind == "string" then
+        return value
+    end
+
+    if kind == "number" or kind == "boolean" then
+        return tostring(value)
+    end
+
+    if value == nil then
+        return ""
+    end
+
+    if kind == "Instance" then
+        return value.Name
+    end
+
+    warn(
+        "[Roblox ImGui] texto invalido (" .. kind .. "). " ..
+        "Confira se voce chamou o metodo certo e na ordem certa dos argumentos."
+    )
+
+    return ""
+end
+
 local function MakeLabel(parent, text, color, size)
     return Create("TextLabel", {
         BackgroundTransparency = 1,
         Size = UDim2.fromScale(1, 1),
-        Text = tostring(text or ""),
+        Text = ToText(text),
         TextColor3 = color or Theme.Text,
         TextSize = size or Theme.TextSize,
         TextXAlignment = Enum.TextXAlignment.Left,
@@ -122,7 +153,7 @@ end
 
 local function Measure(text, size)
     return TextService:GetTextSize(
-        tostring(text),
+        ToText(text),
         size or Theme.TextSize,
         Theme.Font,
         Vector2.new(10000, 100)
@@ -147,6 +178,80 @@ local function SafeCallback(callback, ...)
             warn("[Roblox ImGui] " .. tostring(err))
         end
     end)
+end
+
+-- Faz os metodos de um objeto aceitarem os dois jeitos de chamar:
+--   objeto:Metodo(x)   e   objeto.Metodo(x)
+local function Dual(object, skip)
+    for key, fn in pairs(object) do
+        if typeof(fn) == "function" and not (skip and skip[key]) then
+            object[key] = function(first, ...)
+                if first == object then
+                    return fn(first, ...)
+                end
+
+                return fn(object, first, ...)
+            end
+        end
+    end
+
+    return object
+end
+
+-- Estilo de foco do TextBox (igual ao ui3): ao focar, a borda fica azul
+-- e o fundo clareia; ao sair, volta ao normal (com tween curto).
+local function AttachFocusStyle(box, host, hoverTarget)
+    local stroke = Create("UIStroke", {
+        Color = Theme.Accent,
+        Thickness = 1,
+        Transparency = 1,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    }, host)
+
+    local hovering = false
+    local focused = false
+
+    local function Refresh()
+        local info = TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+        TweenService:Create(host, info, {
+            BackgroundColor3 = (focused or hovering) and Theme.FrameHover or Theme.Frame
+        }):Play()
+
+        TweenService:Create(stroke, info, {
+            Transparency = focused and 0 or 1
+        }):Play()
+    end
+
+    local hoverObject = hoverTarget or host
+
+    hoverObject.MouseEnter:Connect(function()
+        hovering = true
+        Refresh()
+    end)
+
+    hoverObject.MouseLeave:Connect(function()
+        hovering = false
+        Refresh()
+    end)
+
+    box.Focused:Connect(function()
+        focused = true
+        Refresh()
+    end)
+
+    box.FocusLost:Connect(function()
+        focused = false
+        Refresh()
+    end)
+
+    return {
+        Stroke = stroke,
+        Refresh = Refresh,
+        IsFocused = function()
+            return focused
+        end
+    }
 end
 
 local function AddList(parent, spacing, direction)
@@ -300,21 +405,64 @@ local function Drag(handle, target, bind)
     end)
 end
 
--- Posicao do ponteiro em coordenadas de tela (mesmo espaco do AbsolutePosition
--- porque a ScreenGui usa IgnoreGuiInset = true)
-local function PointerPosition(input)
-    -- ScreenGui.IgnoreGuiInset = true: AbsolutePosition comeca no topo real da tela.
-    -- GetMouseLocation/Input.Position incluem o inset do CoreGui, entao removemos
-    -- o mesmo deslocamento nos dois modos (mouse e touch).
-    local position
-    if input and input.UserInputType == Enum.UserInputType.Touch then
-        position = Vector2.new(input.Position.X, input.Position.Y)
-    else
-        position = UIS:GetMouseLocation()
-    end
+-- Calibracao do ponteiro:
+-- Dependendo da plataforma (PC / celular / executor), input.Position pode vir
+-- com ou sem o "inset" da topbar em relacao ao AbsolutePosition. Em vez de
+-- adivinhar, medimos: quando o usuario toca no swatch (20x20, posicao conhecida)
+-- descobrimos a diferenca real e usamos ela durante o arrasto.
+local pointerOffset = Vector2.new(0, 0)
+
+local function CalibratePointer(input, element)
+    local p = Vector2.new(input.Position.X, input.Position.Y)
+    local center = element.AbsolutePosition + element.AbsoluteSize / 2
+    local needed = center - p
 
     local inset = GuiService:GetGuiInset()
-    return position - Vector2.new(inset.X, inset.Y)
+    local tolerance = math.max(element.AbsoluteSize.X, element.AbsoluteSize.Y) / 2 + 6
+
+    local best = Vector2.new(0, 0)
+    local bestDistance = math.huge
+
+    for _, candidate in ipairs({ Vector2.new(0, 0), inset, -inset }) do
+        local distance = (needed - candidate).Magnitude
+
+        if distance < bestDistance then
+            best = candidate
+            bestDistance = distance
+        end
+    end
+
+    if bestDistance <= tolerance then
+        pointerOffset = best
+    else
+        pointerOffset = needed
+    end
+end
+
+local function PointerPosition(input)
+    return Vector2.new(input.Position.X, input.Position.Y) + pointerOffset
+end
+
+-- Coordenadas baricentricas de p no triangulo (a, b, c)
+local function Barycentric(p, a, b, c)
+    local v0, v1, v2 = b - a, c - a, p - a
+
+    local d00 = v0:Dot(v0)
+    local d01 = v0:Dot(v1)
+    local d11 = v1:Dot(v1)
+    local d20 = v2:Dot(v0)
+    local d21 = v2:Dot(v1)
+
+    local denominator = d00 * d11 - d01 * d01
+
+    if math.abs(denominator) < 1e-6 then
+        return 1, 0, 0
+    end
+
+    local wb = (d11 * d20 - d01 * d21) / denominator
+    local wc = (d00 * d21 - d01 * d20) / denominator
+
+    return 1 - wb - wc, wb, wc
 end
 
 -- Campo de texto pequeno (usado no color picker: R G B / H S V / Hex)
@@ -342,39 +490,10 @@ local function Field(parent, prefix, onCommit)
         ClearTextOnFocus = false
     }, frame)
 
-    local hovering = false
-    local focused = false
     local last = ""
-
-    local function Refresh()
-        if focused then
-            frame.BackgroundColor3 = Theme.FrameActive
-        elseif hovering then
-            frame.BackgroundColor3 = Theme.FrameHover
-        else
-            frame.BackgroundColor3 = Theme.Frame
-        end
-    end
-
-    frame.MouseEnter:Connect(function()
-        hovering = true
-        Refresh()
-    end)
-
-    frame.MouseLeave:Connect(function()
-        hovering = false
-        Refresh()
-    end)
-
-    box.Focused:Connect(function()
-        focused = true
-        Refresh()
-    end)
+    local focusStyle = AttachFocusStyle(box, frame)
 
     box.FocusLost:Connect(function()
-        focused = false
-        Refresh()
-
         if not onCommit(box.Text) then
             box.Text = last
         end
@@ -388,7 +507,7 @@ local function Field(parent, prefix, onCommit)
     function field.SetText(text)
         last = text
 
-        if not focused then
+        if not focusStyle.IsFocused() then
             box.Text = text
         end
     end
@@ -433,14 +552,14 @@ local function BuildComponents(parent, window)
         }
 
         function object:SetText(value)
-            label.Text = tostring(value or "")
+            label.Text = ToText(value)
         end
 
         function object:GetText()
             return label.Text
         end
 
-        return object
+        return Dual(object)
     end
 
     -- SEPARATOR
@@ -481,7 +600,7 @@ local function BuildComponents(parent, window)
             LayoutOrder = 1,
             Size = ButtonSize(text),
             BackgroundColor3 = Theme.Button,
-            Text = tostring(text)
+            Text = ToText(text)
         }, container)
 
         Interactive(
@@ -515,10 +634,10 @@ local function BuildComponents(parent, window)
         }
 
         function object:SetText(value)
-            button.Text = tostring(value or "")
+            button.Text = ToText(value)
         end
 
-        return object
+        return Dual(object)
     end
 
     -- PARAGRAPH
@@ -619,7 +738,7 @@ local function BuildComponents(parent, window)
             return value
         end
 
-        return object
+        return Dual(object)
     end
 
     -- SLIDER (barra com "grab", valor no centro, label a direita)
@@ -741,7 +860,7 @@ local function BuildComponents(parent, window)
 
         Set(value, false)
 
-        return object
+        return Dual(object)
     end
 
     -- TEXTBOX (3o parametro opcional: label a direita)
@@ -755,7 +874,7 @@ local function BuildComponents(parent, window)
                 or UDim2.fromScale(1, 1),
             BackgroundColor3 = Theme.Frame,
             Text = "",
-            PlaceholderText = tostring(placeholder or "enter text here"),
+            PlaceholderText = placeholder == nil and "enter text here" or ToText(placeholder),
             PlaceholderColor3 = Theme.Muted,
             TextXAlignment = Enum.TextXAlignment.Left,
             ClearTextOnFocus = false
@@ -767,37 +886,9 @@ local function BuildComponents(parent, window)
             RowLabel(row, label)
         end
 
-        local hovering = false
-        local focused = false
-
-        local function Refresh()
-            if focused then
-                box.BackgroundColor3 = Theme.FrameActive
-            elseif hovering then
-                box.BackgroundColor3 = Theme.FrameHover
-            else
-                box.BackgroundColor3 = Theme.Frame
-            end
-        end
-
-        box.MouseEnter:Connect(function()
-            hovering = true
-            Refresh()
-        end)
-
-        box.MouseLeave:Connect(function()
-            hovering = false
-            Refresh()
-        end)
-
-        box.Focused:Connect(function()
-            focused = true
-            Refresh()
-        end)
+        local focusStyle = AttachFocusStyle(box, box)
 
         box.FocusLost:Connect(function(enterPressed)
-            focused = false
-            Refresh()
             SafeCallback(callback, box.Text, enterPressed)
         end)
 
@@ -807,7 +898,7 @@ local function BuildComponents(parent, window)
         }
 
         function object:SetValue(value)
-            box.Text = tostring(value or "")
+            box.Text = ToText(value)
         end
 
         function object:GetValue()
@@ -818,7 +909,19 @@ local function BuildComponents(parent, window)
             box.Text = ""
         end
 
-        return object
+        function object:Focus()
+            box:CaptureFocus()
+        end
+
+        function object:Unfocus()
+            box:ReleaseFocus()
+        end
+
+        function object:IsFocused()
+            return focusStyle.IsFocused()
+        end
+
+        return Dual(object)
     end
 
     -- DROPDOWN (combo do ImGui: caixa + botao de seta, label a direita)
@@ -876,6 +979,7 @@ local function BuildComponents(parent, window)
             }, popup)
 
             AddPadding(searchBox, 4, 4, 0, 0)
+            AttachFocusStyle(searchBox, searchBox)
         end
 
         local top = searchable and 24 or 2
@@ -894,7 +998,7 @@ local function BuildComponents(parent, window)
 
         local function UpdateCurrent()
             if selected ~= nil then
-                current.Text = tostring(selected)
+                current.Text = ToText(selected)
                 current.TextColor3 = Theme.Text
             else
                 current.Text = "Select..."
@@ -915,11 +1019,11 @@ local function BuildComponents(parent, window)
                 local normal = (option == selected) and Theme.Header or Theme.Popup
 
                 local choice = Create("TextButton", {
-                    Name = tostring(option),
+                    Name = ToText(option),
                     LayoutOrder = index,
                     Size = UDim2.new(1, 0, 0, 19),
                     BackgroundColor3 = normal,
-                    Text = tostring(option),
+                    Text = ToText(option),
                     TextXAlignment = Enum.TextXAlignment.Left
                 }, list)
 
@@ -1014,7 +1118,7 @@ local function BuildComponents(parent, window)
             return table.clone(options)
         end
 
-        return object
+        return Dual(object)
     end
 
     function API:NewDropdown(text, options, callback)
@@ -1030,7 +1134,7 @@ local function BuildComponents(parent, window)
     function API:NewCooldownButton(text, cooldown, callback)
 
         cooldown = math.max(0, tonumber(cooldown) or 1)
-        text = tostring(text)
+        text = ToText(text)
 
         local longest = text .. " (" .. tostring(math.ceil(cooldown)) .. ")"
 
@@ -1084,7 +1188,7 @@ local function BuildComponents(parent, window)
         }
 
         function object:SetText(value)
-            text = tostring(value)
+            text = ToText(value)
 
             if not busy then
                 button.Text = text
@@ -1095,21 +1199,18 @@ local function BuildComponents(parent, window)
             return busy
         end
 
-        return object
+        return Dual(object)
     end
 
     -- COLOR PICKER (igual ao ColorEdit3 + ColorPicker3 do Dear ImGui)
     --   linha: [R][G][B][swatch] label
-    --   popup: quadrado SV + barra de hue + Current/Original + R G B / H S V / Hex
+    --   variante "square":   quadrado SV + barra de hue (padrao do ImGui)
+    --   variante "triangle": anel de hue + triangulo SV (PickerHueWheel do ImGui)
 
-    function API:NewColorPicker(text, defaultColor, callback, pickerStyle)
+    local function MakeColorPicker(text, defaultColor, callback, variant)
 
-        local pickerVariant = string.lower(tostring(pickerStyle or "square"))
-        if pickerVariant ~= "triangle" and pickerVariant ~= "triangular" then
-            pickerVariant = "square"
-        else
-            pickerVariant = "triangle"
-        end
+        variant = string.lower(tostring(variant or "square"))
+        local useTriangle = variant == "triangle" or variant == "wheel"
 
         local value = typeof(defaultColor) == "Color3"
             and defaultColor
@@ -1119,11 +1220,17 @@ local function BuildComponents(parent, window)
         local original = value
 
         local Apply, SetFromColor, SetChannel, SetHSV
+        local RefreshArea = function() end
 
         local function ToRGB(color)
             return math.floor(color.R * 255 + 0.5),
                 math.floor(color.G * 255 + 0.5),
                 math.floor(color.B * 255 + 0.5)
+        end
+
+        local function IsPress(input)
+            return input.UserInputType == Enum.UserInputType.MouseButton1
+                or input.UserInputType == Enum.UserInputType.Touch
         end
 
         ----------------------------------------------------------
@@ -1164,12 +1271,20 @@ local function BuildComponents(parent, window)
 
         RowLabel(row, text)
 
+        -- calibra o ponteiro no toque / clique do swatch
+        swatch.InputBegan:Connect(function(input)
+            if IsPress(input) then
+                CalibratePointer(input, swatch)
+            end
+        end)
+
         ----------------------------------------------------------
         -- POPUP
 
         local SQ, HUEW, GAP, PAD, RIGHT = 160, 16, 6, 8, 90
+        local AREA_W = SQ + GAP + HUEW
 
-        local popupWidth = PAD + SQ + GAP + HUEW + PAD + RIGHT + PAD
+        local popupWidth = PAD + AREA_W + PAD + RIGHT + PAD
         local popupHeight = PAD + SQ + PAD + 3 * 20 + 2 * 4 + PAD
 
         local popup = Create("Frame", {
@@ -1179,17 +1294,58 @@ local function BuildComponents(parent, window)
             Visible = false
         }, window.Overlay)
 
-        -- quadrado Saturation / Value
+        -- cursor (bolinha com contorno branco + preto)
 
-        local square = Create("TextButton", {
-            Position = UDim2.fromOffset(PAD, PAD),
-            Size = UDim2.fromOffset(SQ, SQ),
-            BackgroundColor3 = Color3.fromHSV(h, 1, 1),
-            ClipsDescendants = true
-        }, popup)
+        local function MakeCursor(cursorParent)
+            local cursor = Create("Frame", {
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Size = UDim2.fromOffset(0, 0),
+                BackgroundTransparency = 1
+            }, cursorParent)
 
-        local triangleRows = {}
-        if pickerVariant == "square" then
+            local function Ring(size, color, thickness)
+                local ring = Create("Frame", {
+                    AnchorPoint = Vector2.new(0.5, 0.5),
+                    Position = UDim2.fromScale(0.5, 0.5),
+                    Size = UDim2.fromOffset(size, size),
+                    BackgroundTransparency = 1
+                }, cursor)
+
+                Create("UICorner", { CornerRadius = UDim.new(1, 0) }, ring)
+                Create("UIStroke", { Color = color, Thickness = thickness }, ring)
+            end
+
+            Ring(10, Color3.new(1, 1, 1), 1.5)
+            Ring(13, Color3.new(0, 0, 0), 1)
+
+            return cursor
+        end
+
+        -- arrasto
+
+        local Handlers = {}
+        local dragging
+        local dragInput
+
+        local function StartDrag(mode, input)
+            dragging = mode
+            dragInput = input
+
+            Handlers[mode](PointerPosition(input))
+            Apply(true)
+        end
+
+        ----------------------------------------------------------
+        -- VARIANTE: QUADRADO
+
+        if not useTriangle then
+
+            local square = Create("TextButton", {
+                Position = UDim2.fromOffset(PAD, PAD),
+                Size = UDim2.fromOffset(SQ, SQ),
+                BackgroundColor3 = Color3.fromHSV(h, 1, 1)
+            }, popup)
+
             local white = Create("Frame", {
                 Size = UDim2.fromScale(1, 1),
                 BackgroundColor3 = Color3.new(1, 1, 1)
@@ -1214,79 +1370,249 @@ local function BuildComponents(parent, window)
                     NumberSequenceKeypoint.new(1, 0)
                 })
             }, black)
+
+            local cursor = MakeCursor(square)
+
+            local hueBar = Create("TextButton", {
+                Position = UDim2.fromOffset(PAD + SQ + GAP, PAD),
+                Size = UDim2.fromOffset(HUEW, SQ),
+                BackgroundColor3 = Color3.new(1, 1, 1)
+            }, popup)
+
+            local hueKeys = {}
+
+            for i = 0, 6 do
+                table.insert(
+                    hueKeys,
+                    ColorSequenceKeypoint.new(i / 6, Color3.fromHSV(i % 6 / 6, 1, 1))
+                )
+            end
+
+            Create("UIGradient", {
+                Rotation = 90,
+                Color = ColorSequence.new(hueKeys)
+            }, hueBar)
+
+            local hueCursor = Create("Frame", {
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Size = UDim2.new(1, 4, 0, 4),
+                BackgroundColor3 = Color3.new(1, 1, 1),
+                BorderSizePixel = 1,
+                BorderColor3 = Color3.new(0, 0, 0)
+            }, hueBar)
+
+            Handlers.sv = function(p)
+                local rel = p - square.AbsolutePosition
+                local size = square.AbsoluteSize
+
+                s = Clamp(rel.X / math.max(1, size.X), 0, 1)
+                v = 1 - Clamp(rel.Y / math.max(1, size.Y), 0, 1)
+            end
+
+            Handlers.hue = function(p)
+                h = Clamp(
+                    (p.Y - hueBar.AbsolutePosition.Y) / math.max(1, hueBar.AbsoluteSize.Y),
+                    0,
+                    1
+                )
+            end
+
+            square.InputBegan:Connect(function(input)
+                if IsPress(input) then StartDrag("sv", input) end
+            end)
+
+            hueBar.InputBegan:Connect(function(input)
+                if IsPress(input) then StartDrag("hue", input) end
+            end)
+
+            RefreshArea = function()
+                square.BackgroundColor3 = Color3.fromHSV(h, 1, 1)
+                cursor.Position = UDim2.new(s, 0, 1 - v, 0)
+                hueCursor.Position = UDim2.new(0.5, 0, h, 0)
+            end
+
+        ----------------------------------------------------------
+        -- VARIANTE: TRIANGULO (anel de hue + triangulo SV)
+
         else
-            square.BackgroundTransparency = 1
-            -- Triangulo HSV rasterizado em faixas horizontais com gradiente.
-            -- Vertices: hue no topo, branco embaixo/esquerda e preto embaixo/direita.
-            local bands = 40
-            for i = 0, bands - 1 do
-                local y = (i + 0.5) / bands
-                local half = (1 - y) * 0.5
-                local band = Create("Frame", {
-                    Position = UDim2.new(half, 0, i / bands, 0),
-                    Size = UDim2.new(y, 0, 1 / bands + 0.004, 0),
-                    BackgroundColor3 = Color3.new(1, 1, 1),
-                    BorderSizePixel = 0
-                }, square)
-                local gradient = Create("UIGradient", {}, band)
-                triangleRows[#triangleRows + 1] = { Gradient = gradient, Y = y }
+
+            local D = SQ
+            local R_OUT = D / 2
+            local R_IN = R_OUT - 16
+            local RT = R_IN - 6
+            local C = Vector2.new(D / 2, D / 2)
+
+            local PH = Vector2.new(RT, 0)                      -- vertice da cor (hue)
+            local PB = Vector2.new(-RT / 2, -RT * 0.866025)    -- vertice preto
+            local PW = Vector2.new(-RT / 2, RT * 0.866025)     -- vertice branco
+
+            local wheelHit = Create("TextButton", {
+                Position = UDim2.fromOffset(PAD + (AREA_W - D) / 2, PAD),
+                Size = UDim2.fromOffset(D, D),
+                BackgroundTransparency = 1
+            }, popup)
+
+            -- anel de hue (segmentos coloridos)
+
+            local SEGMENTS = 120
+            local mid = (R_OUT + R_IN) / 2
+            local thick = R_OUT - R_IN + 1
+            local segmentWidth = math.ceil(2 * math.pi * R_OUT / SEGMENTS) + 2
+
+            for i = 0, SEGMENTS - 1 do
+                local a = i / SEGMENTS * 2 * math.pi
+
+                Create("Frame", {
+                    AnchorPoint = Vector2.new(0.5, 0.5),
+                    Position = UDim2.fromOffset(
+                        C.X + math.cos(a) * mid,
+                        C.Y + math.sin(a) * mid
+                    ),
+                    Size = UDim2.fromOffset(thick, segmentWidth),
+                    Rotation = math.deg(a),
+                    BackgroundColor3 = Color3.fromHSV(i / SEGMENTS, 1, 1)
+                }, wheelHit)
+            end
+
+            -- triangulo (tiras verticais com gradiente; gira junto com o hue)
+
+            local triHolder = Create("Frame", {
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.fromOffset(C.X, C.Y),
+                Size = UDim2.fromOffset(RT * 2, RT * 2),
+                BackgroundTransparency = 1
+            }, wheelHit)
+
+            local STEP = 2
+            local xMin, xMax = -RT / 2, RT
+            local stripCount = math.ceil((xMax - xMin) / STEP)
+            local strips = {}
+
+            for i = 0, stripCount - 1 do
+                local x0 = xMin + i * STEP
+                local xc = x0 + STEP / 2
+                local half = (RT - xc) * 0.57735
+
+                local strip = Create("Frame", {
+                    Position = UDim2.fromOffset(RT + x0, RT - half),
+                    Size = UDim2.fromOffset(STEP + 1, half * 2),
+                    BackgroundColor3 = Color3.new(1, 1, 1)
+                }, triHolder)
+
+                local gradient = Create("UIGradient", { Rotation = 90 }, strip)
+
+                table.insert(strips, {
+                    Gradient = gradient,
+                    U = (xc - xMin) / (xMax - xMin)
+                })
+            end
+
+            local function PaintTriangle()
+                local hue = Color3.fromHSV(h, 1, 1)
+
+                for _, strip in ipairs(strips) do
+                    local u = strip.U
+
+                    -- topo: preto -> hue | base: branco -> hue
+                    local top = Color3.new(hue.R * u, hue.G * u, hue.B * u)
+                    local bottom = Color3.new(
+                        1 + (hue.R - 1) * u,
+                        1 + (hue.G - 1) * u,
+                        1 + (hue.B - 1) * u
+                    )
+
+                    strip.Gradient.Color = ColorSequence.new(top, bottom)
+                end
+            end
+
+            local triCursor = MakeCursor(wheelHit)
+            local hueMarker = MakeCursor(wheelHit)
+
+            local function Center()
+                return wheelHit.AbsolutePosition + wheelHit.AbsoluteSize / 2
+            end
+
+            Handlers.ring = function(p)
+                local rel = p - Center()
+                h = (math.atan2(rel.Y, rel.X) / (2 * math.pi)) % 1
+            end
+
+            Handlers.tri = function(p)
+                local rel = p - Center()
+
+                local a = h * 2 * math.pi
+                local cosA, sinA = math.cos(a), math.sin(a)
+
+                -- desfaz a rotacao do triangulo
+                local point = Vector2.new(
+                    rel.X * cosA + rel.Y * sinA,
+                    -rel.X * sinA + rel.Y * cosA
+                )
+
+                local wh, wb, ww = Barycentric(point, PH, PB, PW)
+
+                -- prende dentro do triangulo
+                wh, wb, ww = math.max(wh, 0), math.max(wb, 0), math.max(ww, 0)
+
+                local sum = wh + wb + ww
+
+                if sum > 0 then
+                    wh, wb, ww = wh / sum, wb / sum, ww / sum
+                end
+
+                v = Clamp(wh + ww, 0, 1)
+
+                if v > 0.0001 then
+                    s = Clamp(wh / v, 0, 1)
+                end
+            end
+
+            wheelHit.InputBegan:Connect(function(input)
+                if not IsPress(input) then return end
+
+                local distance = (PointerPosition(input) - Center()).Magnitude
+
+                if distance >= R_IN - 3 and distance <= R_OUT + 4 then
+                    StartDrag("ring", input)
+                elseif distance < R_IN - 3 then
+                    StartDrag("tri", input)
+                end
+            end)
+
+            local paintedHue
+
+            RefreshArea = function()
+                if paintedHue ~= h then
+                    paintedHue = h
+                    PaintTriangle()
+                end
+
+                local a = h * 2 * math.pi
+                local cosA, sinA = math.cos(a), math.sin(a)
+
+                triHolder.Rotation = h * 360
+
+                local wh, ww, wb = s * v, v * (1 - s), 1 - v
+
+                local lx = PH.X * wh + PW.X * ww + PB.X * wb
+                local ly = PH.Y * wh + PW.Y * ww + PB.Y * wb
+
+                triCursor.Position = UDim2.fromOffset(
+                    C.X + lx * cosA - ly * sinA,
+                    C.Y + lx * sinA + ly * cosA
+                )
+
+                hueMarker.Position = UDim2.fromOffset(
+                    C.X + cosA * mid,
+                    C.Y + sinA * mid
+                )
             end
         end
 
-        local cursor = Create("Frame", {
-            AnchorPoint = Vector2.new(0.5, 0.5),
-            Size = UDim2.fromOffset(0, 0),
-            BackgroundTransparency = 1
-        }, square)
-
-        local function Ring(size, color, thickness)
-            local ring = Create("Frame", {
-                AnchorPoint = Vector2.new(0.5, 0.5),
-                Position = UDim2.fromScale(0.5, 0.5),
-                Size = UDim2.fromOffset(size, size),
-                BackgroundTransparency = 1
-            }, cursor)
-
-            Create("UICorner", { CornerRadius = UDim.new(1, 0) }, ring)
-            Create("UIStroke", { Color = color, Thickness = thickness }, ring)
-        end
-
-        Ring(10, Color3.new(1, 1, 1), 1.5)
-        Ring(13, Color3.new(0, 0, 0), 1)
-
-        -- barra de hue
-
-        local hueBar = Create("TextButton", {
-            Position = UDim2.fromOffset(PAD + SQ + GAP, PAD),
-            Size = UDim2.fromOffset(HUEW, SQ),
-            BackgroundColor3 = Color3.new(1, 1, 1)
-        }, popup)
-
-        local hueKeys = {}
-
-        for i = 0, 6 do
-            table.insert(
-                hueKeys,
-                ColorSequenceKeypoint.new(i / 6, Color3.fromHSV(i % 6 / 6, 1, 1))
-            )
-        end
-
-        Create("UIGradient", {
-            Rotation = 90,
-            Color = ColorSequence.new(hueKeys)
-        }, hueBar)
-
-        local hueCursor = Create("Frame", {
-            AnchorPoint = Vector2.new(0.5, 0.5),
-            Size = UDim2.new(1, 4, 0, 4),
-            BackgroundColor3 = Color3.new(1, 1, 1),
-            BorderSizePixel = 1,
-            BorderColor3 = Color3.new(0, 0, 0)
-        }, hueBar)
-
+        ----------------------------------------------------------
         -- Current / Original
 
-        local rx = PAD + SQ + GAP + HUEW + PAD
+        local rx = PAD + AREA_W + PAD
 
         local function SmallLabel(label, y)
             local l = MakeLabel(popup, label, Theme.Muted, Theme.TextSize - 1)
@@ -1314,6 +1640,7 @@ local function BuildComponents(parent, window)
             BorderColor3 = Theme.WindowBorder
         }, popup)
 
+        ----------------------------------------------------------
         -- campos: RGB / HSV / Hex
 
         local function FieldRow(y)
@@ -1387,24 +1714,8 @@ local function BuildComponents(parent, window)
 
             swatch.BackgroundColor3 = value
             current.BackgroundColor3 = value
-            local hueColor = Color3.fromHSV(h, 1, 1)
-            square.BackgroundColor3 = hueColor
-            if pickerVariant == "square" then
-                cursor.Position = UDim2.new(s, 0, 1 - v, 0)
-            else
-                local y = Clamp(1 - (v * s), 0, 1)
-                local xWithin = y <= 0.0001 and 0.5 or Clamp((1 - v) / y, 0, 1)
-                local x = 0.5 * (1 - y) + xWithin * y
-                cursor.Position = UDim2.new(x, 0, y, 0)
 
-                for _, item in ipairs(triangleRows) do
-                    local bandY = item.Y
-                    local left = hueColor * (1 - bandY) + Color3.new(1, 1, 1) * (bandY)
-                    local right = hueColor * (1 - bandY)
-                    item.Gradient.Color = ColorSequence.new(left, right)
-                end
-            end
-            hueCursor.Position = UDim2.new(0.5, 0, h, 0)
+            RefreshArea()
 
             local r, g, b = ToRGB(value)
             local rgb = { r, g, b }
@@ -1461,76 +1772,18 @@ local function BuildComponents(parent, window)
             Apply(true)
         end
 
-        -- arrastar no quadrado SV / barra de hue
-
-        local dragging
-        local dragInput
-
-        local function UpdateDrag(input)
-            local p = PointerPosition(input)
-
-            if dragging == "sv" then
-                local rel = p - square.AbsolutePosition
-                local size = square.AbsoluteSize
-                local px = Clamp(rel.X / math.max(1, size.X), 0, 1)
-                local py = Clamp(rel.Y / math.max(1, size.Y), 0, 1)
-
-                if pickerVariant == "square" then
-                    s = px
-                    v = 1 - py
-                else
-                    local half = (1 - py) * 0.5
-                    local xWithin = py <= 0.0001 and 0.5 or Clamp((px - half) / math.max(0.0001, py), 0, 1)
-                    local hueColor = Color3.fromHSV(h, 1, 1)
-                    local hueWeight = 1 - py
-                    local whiteWeight = py * (1 - xWithin)
-                    local blackWeight = py * xWithin
-                    local selected = hueColor * hueWeight
-                        + Color3.new(1, 1, 1) * whiteWeight
-                        + Color3.new(0, 0, 0) * blackWeight
-                    local nh, ns, nv = selected:ToHSV()
-                    if ns > 0 and nv > 0 then
-                        h = nh
-                    end
-                    s, v = ns, nv
-                end
-            elseif dragging == "hue" then
-                h = Clamp(
-                    (p.Y - hueBar.AbsolutePosition.Y) / math.max(1, hueBar.AbsoluteSize.Y),
-                    0,
-                    1
-                )
-            end
-
-            Apply(true)
-        end
-
-        local function BeginDrag(mode)
-            return function(input)
-                if input.UserInputType == Enum.UserInputType.MouseButton1
-                or input.UserInputType == Enum.UserInputType.Touch then
-                    dragging = mode
-                    dragInput = input
-                    UpdateDrag(input)
-                end
-            end
-        end
-
-        square.InputBegan:Connect(BeginDrag("sv"))
-        hueBar.InputBegan:Connect(BeginDrag("hue"))
-
         window.Bind(UIS.InputChanged, function(input)
             if not dragging then return end
 
             if input.UserInputType == Enum.UserInputType.MouseMovement
             or (input.UserInputType == Enum.UserInputType.Touch and input == dragInput) then
-                UpdateDrag(input)
+                Handlers[dragging](PointerPosition(input))
+                Apply(true)
             end
         end)
 
         window.Bind(UIS.InputEnded, function(input)
-            if input.UserInputType == Enum.UserInputType.MouseButton1
-            or (dragInput and input == dragInput) then
+            if IsPress(input) then
                 dragging = nil
                 dragInput = nil
             end
@@ -1563,11 +1816,16 @@ local function BuildComponents(parent, window)
             return value
         end
 
-        return object
+        return Dual(object)
+    end
+
+    -- variant: "square" (padrao) ou "triangle"
+    function API:NewColorPicker(text, defaultColor, callback, variant)
+        return MakeColorPicker(text, defaultColor, callback, variant)
     end
 
     function API:NewColorPickerTriangle(text, defaultColor, callback)
-        return self:NewColorPicker(text, defaultColor, callback, "triangle")
+        return MakeColorPicker(text, defaultColor, callback, "triangle")
     end
 
     return API
@@ -1577,16 +1835,7 @@ end
 -- WINDOW
 --==================================================
 
-function UI.CreateWindow(a, b, c, d)
-
-    local title
-    local subtitle
-    local version
-    if a == UI then
-        title, subtitle, version = b, c, d
-    else
-        title, subtitle, version = a, b, c
-    end
+function UI.CreateWindow(title, subtitle, version)
 
     local player = Players.LocalPlayer
     assert(player, "CreateWindow must be called from a LocalScript")
@@ -1647,7 +1896,7 @@ function UI.CreateWindow(a, b, c, d)
         TextSize = Theme.TextSize - 2
     }, top)
 
-    local titleLabel = MakeLabel(top, tostring(title or "Dear ImGui Demo"))
+    local titleLabel = MakeLabel(top, title == nil and "Dear ImGui Demo" or ToText(title))
     titleLabel.Position = UDim2.fromOffset(22, 0)
     titleLabel.Size = UDim2.new(1, -48, 1, 0)
 
@@ -1929,7 +2178,7 @@ function UI.CreateWindow(a, b, c, d)
 
     function Window:NewTab(name)
 
-        local tabName = tostring(name or "Tab")
+        local tabName = name == nil and "Tab" or ToText(name)
         local tabWidth = math.ceil(Measure(tabName)) + 14
 
         local button = Create("TextButton", {
@@ -2014,6 +2263,8 @@ function UI.CreateWindow(a, b, c, d)
 
         function Tab:NewSection(sectionName, defaultOpen)
 
+            sectionName = sectionName == nil and "Section" or ToText(sectionName)
+
             local holder = Create("Frame", {
                 Name = tostring(sectionName),
                 Size = UDim2.new(1, 0, 0, 0),
@@ -2091,7 +2342,7 @@ function UI.CreateWindow(a, b, c, d)
                 return expanded
             end
 
-            return Section
+            return Dual(Section)
         end
 
         -- COMPONENTES DIRETOS NA ABA (sem section)
@@ -2118,14 +2369,14 @@ function UI.CreateWindow(a, b, c, d)
             Activate()
         end
 
-        return Tab
+        return Dual(Tab)
     end
 
     --==================================================
     -- WINDOW METHODS
 
     function Window:SetTitle(value)
-        titleLabel.Text = tostring(value or "")
+        titleLabel.Text = ToText(value)
     end
 
     function Window:SetMinimized(value)
@@ -2163,7 +2414,11 @@ function UI.CreateWindow(a, b, c, d)
         return Window._active
     end
 
-    return Window
+    return Dual(Window, {
+        Bind = true,
+        OpenPopup = true,
+        ClosePopup = true
+    })
 end
 
 --==================================================
