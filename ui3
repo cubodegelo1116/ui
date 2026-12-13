@@ -1,13 +1,13 @@
 --[[
 	╔══════════════════════╗
 	║  Author: PDDEV / RCCDEV  ║
-	║  Version: 4.9.7          ║
+	║  Version: 4.9.8          ║
 	║  Last Updated: 2026      ║
 	╚══════════════════════╝
 ]]
 
 local UI = {}
-local CURRENT_VERSION = "4.9.7"
+local CURRENT_VERSION = "4.9.8"
 
 -- ════════════════════════════════════════════════════════════
 -- TYPE DEFINITIONS & CONSTANTS
@@ -190,6 +190,17 @@ function UI.CreateWindow(title, subtitle, version)
 	local function IsPointerMove(input)
 		return input.UserInputType == Enum.UserInputType.MouseMovement
 			or input.UserInputType == Enum.UserInputType.Touch
+	end
+	-- A mouse drag starts as MouseButton1, but its movement is reported as
+	-- MouseMovement. Touch keeps reporting Touch. Do not compare the movement
+	-- event type directly with the initiating button type.
+	local function IsMatchingPointerMove(input, startType)
+		if startType == Enum.UserInputType.MouseButton1 then
+			return input.UserInputType == Enum.UserInputType.MouseMovement
+		elseif startType == Enum.UserInputType.Touch then
+			return input.UserInputType == Enum.UserInputType.Touch
+		end
+		return false
 	end
 	local function IsPointerEnd(input)
 		return input.UserInputType == Enum.UserInputType.MouseButton1
@@ -859,7 +870,7 @@ function UI.CreateWindow(title, subtitle, version)
 	end)
 
 	ConnectGlobal(UIS.InputChanged, function(input)
-		if dragging and IsPointerMove(input) and input.UserInputType == dragInputType then
+		if dragging and IsMatchingPointerMove(input, dragInputType) then
 			local delta = input.Position - dragStart
 			Main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
 		end
@@ -948,7 +959,7 @@ function UI.CreateWindow(title, subtitle, version)
 	end)
 
 	ConnectGlobal(UIS.InputChanged, function(input)
-		if resizing and IsPointerMove(input) and input.UserInputType == resizeInputType then
+		if resizing and IsMatchingPointerMove(input, resizeInputType) then
 			local delta = input.Position - resizeStart
 			local newX = Clamp(startSize.X.Offset + delta.X, MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH)
 			local newY = Clamp(startSize.Y.Offset + delta.Y, MIN_WINDOW_HEIGHT, MAX_WINDOW_HEIGHT)
@@ -1050,7 +1061,7 @@ function UI.CreateWindow(title, subtitle, version)
 		end
 	end)
 	ConnectGlobal(UIS.InputChanged, function(input)
-		if TabBarResizing and IsPointerMove(input) and input.UserInputType == TabBarResizeInputType then
+		if TabBarResizing and IsMatchingPointerMove(input, TabBarResizeInputType) then
 			ApplyTabBarWidth(TabBarStartWidth + (input.Position.X - TabBarResizeStartX))
 		end
 	end)
@@ -1504,7 +1515,7 @@ function UI.CreateWindow(title, subtitle, version)
 		end)
 
 		ConnectGlobal(UIS.InputChanged, function(input)
-			if draggingSlider and IsPointerMove(input) and input.UserInputType == sliderInputType then
+			if draggingSlider and IsMatchingPointerMove(input, sliderInputType) then
 				UpdateSlider(input)
 			end
 		end)
@@ -2515,7 +2526,7 @@ function UI.CreateWindow(title, subtitle, version)
         end)
 
         ConnectGlobal(UIS.InputChanged, function(input)
-            if not Popup.Visible or not IsPointerMove(input) or input.UserInputType ~= activeColorInputType then return end
+            if not Popup.Visible or not IsMatchingPointerMove(input, activeColorInputType) then return end
             if activeDrag == "sv" then
                 SetSVFromScreen(input.Position.X, input.Position.Y)
             elseif activeDrag == "hue" then
@@ -3222,7 +3233,7 @@ function UI.CreateWindow(title, subtitle, version)
 		end)
 
 		ConnectGlobal(UIS.InputChanged, function(input)
-			if ballDragging and IsPointerMove(input) and input.UserInputType == ballInputType then
+			if ballDragging and IsMatchingPointerMove(input, ballInputType) then
 				local delta = input.Position - ballStart
 				Ball.Position = UDim2.new(
 					ballPos.X.Scale,
